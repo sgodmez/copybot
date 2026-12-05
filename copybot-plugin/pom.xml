@@ -22,6 +22,7 @@
         <module>copybot-plugin-exec</module>
         <module>copybot-plugin-ffmpeg</module>
         <module>copybot-plugin-remote</module>
+        <module>copybot-plugin-mtp</module>
     </modules>
 
     <properties>

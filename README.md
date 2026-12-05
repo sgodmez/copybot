@@ -47,6 +47,7 @@ application updates itself on Windows and installs its plugins from
 | `exec` | Runs any program on a file (`{in}` → `{out}`); what it writes replaces the content | [Programs](#programs-the-exec-plugin) |
 | `ffmpeg` | Video transcoding to H.265 / H.264 with GPU encoders, HEIC → JPEG, thumbnails; ffmpeg downloaded on demand. Needs `exec` (installed with it) | [ffmpeg](#ffmpeg-the-ffmpeg-plugin) |
 | `remote` | SFTP, FTP / FTPS and S3 (AWS, MinIO…) as sources and targets, with trust on first use of servers' keys and certificates | [Remote servers](#remote-servers-sftp-ftp-and-s3-the-remote-plugin) |
+| `mtp` | A phone or a camera plugged in over USB (MTP) as a source, to back up its photos and videos; Windows only | [Phones over USB](#phones-over-usb-the-mtp-plugin) |
 | `notify-email` | Sends a report e-mail after the run (SMTP, STARTTLS / SSL), password kept in the local secrets vault | [notify-email](#notify-email-emailsend) |
 | `notify-webhook` | Posts the run report to a webhook: JSON, ntfy, Discord, Slack or Telegram | [notify-webhook](#notify-webhook-webhooksend) |
 | `archive` | Zips the files the run copied, with a `SHA256SUMS` manifest | [archive](#archive-archivezip) |
@@ -256,6 +257,7 @@ when several versions are installed.
 | `file.write` | built in | out | Safe write to a pattern-built path: temporary file and rename, verification, conflict policy, optional move |
 | `sftp.read`, `ftp.read`, `s3.read` | `com.copybot.plugin.remote` | in | Lists a folder of an SFTP or FTP / FTPS server, or a prefix of an S3 bucket. See *Remote servers* |
 | `sftp.write`, `ftp.write`, `s3.write` | `com.copybot.plugin.remote` | out | Writes to an SFTP or FTP / FTPS server or an S3 bucket: temporary name and rename (S3: atomic put), size check, conflict policy, optional move |
+| `mtp.read` | `com.copybot.plugin.mtp` | in | Lists a folder of a phone or a camera plugged in over USB (MTP), Windows only. See *Phones over USB* |
 | `extract` | `com.copybot.plugin.metadataextractor` | analyze | Capture date from EXIF, falling back to QuickTime then MP4 (through [metadata-extractor](https://github.com/drewnoakes/metadata-extractor)) |
 | `write-date` | `com.copybot.plugin.metadataextractor` | process | Goes just before the write. Rewrites the EXIF date of the JPEGs whose time zone was corrected in the plan to the local date and offset, without recompressing the image (through [Commons Imaging](https://commons.apache.org/proper/commons-imaging/)); every other file passes untouched |
 | `check` | `com.copybot.plugin.gpszone` (optional) | analyze | Goes after `extract`. Flags a photo whose camera was badly set: from its GPS position, the time zone of the place (offline boundaries of [Timezone Boundary Builder](https://github.com/evansiroky/timezone-boundary-builder) through [timeshape](https://github.com/RomanIakovlev/timeshape)) gives another offset than the recorded one, the GPS time confirming the capture date. Nothing near a time zone boundary, at sea, or for a video. The plan suggests the zone; you apply it |
@@ -768,6 +770,60 @@ password, the password travels in clear and the step gets a warning.
   agent, no IAM role or AWS profile (keys only), no retry of a failed transfer
   within the run (S3 `503 SlowDown` included).
 
+## Phones over USB (the mtp plugin)
+
+A phone (Android) or a recent camera plugged in over USB shows in the Explorer
+without a drive letter: it speaks MTP, which `file.read` cannot read. The `mtp`
+plugin (`com.copybot.plugin.mtp`) lists such a device with `mtp.read`, through
+the Windows Portable Devices API (no library added). Unlock the phone and choose
+**File transfer** in its USB notification.
+
+```json
+{
+  "inSteps": [
+    { "plugin": "com.copybot.plugin.mtp", "action": "mtp.read",
+      "actionConfig": { "folder": "DCIM/Camera" } }
+  ],
+  "analyseSteps": [ { "plugin": "com.copybot.plugin.metadataextractor", "action": "extract" } ],
+  "outStep": {
+    "action": "file.write",
+    "actionConfig": { "outPattern": "D:\\Photos\\{captureDate.Y|lastModified.Y}\\{name}", "deleteSource": true }
+  }
+}
+```
+
+**Fields.** `device`: the device, as its manufacturer and model (`Xiaomi MI 9`),
+its model or its serial number, case-insensitive; empty, the only device
+plugged in (none, or several, is an error naming them). `folder` (required): the
+folder as the Explorer shows it, `/` between the names; the storage's name may
+come first (`Internal shared storage/DCIM/Camera`), it is needed only when the
+device has several (an SD card). `recursive` (true), `include` / `exclude`
+(globs relative to the folder, case-insensitive, as `file.read`), `minSize`
+(bytes).
+
+Names starting with `.` (`.thumbnails`, pending files) and objects the device
+marks hidden are never listed; a file whose size the device does not give is
+left out (logged). Each file keeps the date of modification the device gives,
+read as the device's own clock (the Explorer does not show it). `deleteSource`
+of the output deletes a file from the device once its copy is verified, as for
+a memory card.
+
+**On Linux** the phone is mounted as a folder (gvfs:
+`/run/user/<uid>/gvfs/mtp:host=…`): use `file.read` there. On another system than Windows, a pipeline using `mtp.read`
+does not load (its configuration is refused with this advice).
+
+**Speed.** The first listing after the phone is plugged in is the slowest (the
+phone describes each file once: about 10 ms per file, 5 s for 500 photos);
+later listings take a fraction of a second. Files are read at about 30 MB/s
+over USB 2, one transfer at a time (the device serves one request at a time).
+When only the start of a file is needed (the analysis of the dates, the
+comparison with a file already at the destination), the rest of a photo is
+still read (up to 8 MB left): a phone left with an unfinished transfer may
+stop answering. For a larger file (a video) the connection to the phone is
+opened again instead, which takes a moment. The dates of a video are at its
+end, so analysing videos reads them almost whole: a dry run of a phone's
+camera folder (493 files, 5 GB) takes about two minutes over USB 2.
+
 ## After the copy (run-end actions)
 
 A pipeline can end with an ordered list of actions, `runEnd`, set in the
@@ -1131,6 +1187,7 @@ It produces:
 - `copybot-plugin/copybot-plugin-exec/target/` — `exec.process`, any program on each file. Copy its jar into `plugins/exec/` next to the application. See *Programs*.
 - `copybot-plugin/copybot-plugin-ffmpeg/target/` — the ffmpeg actions (compressed videos, HEIC to JPEG, thumbnails). Copy its jar into `plugins/ffmpeg/` next to the application, with `exec` installed (it needs it). It does not ship ffmpeg: see *ffmpeg*.
 - `copybot-plugin/copybot-plugin-remote/target/` — SFTP, FTP / FTPS and S3 sources and targets. Copy its jar and its `lib/` folder (JSch, Commons Net, Commons IO) into `plugins/remote/` next to the application. See *Remote servers*.
+- `copybot-plugin/copybot-plugin-mtp/target/` — a phone or a camera over USB (MTP) as a source, Windows only. Copy its jar into `plugins/mtp/` next to the application. See *Phones over USB*.
 
 **Where Copybot keeps its files:** the code (the application and its
 `plugins` folder) lives in the application folder. The data (`config.json`,
@@ -1278,8 +1335,8 @@ does that). That run configuration loads the metadata and gps-zone plugins
 straight from their `target/` folders through the `copybot.devPluginPaths`
 system property (folders separated by the platform path separator, `;` on
 Windows; ignored in the packaged application), so package these plugins once
-first. A dev run of the UI also needs the folders of the run-end plugins (and of `exec` and `ffmpeg`, to run programs and ffmpeg, and `remote`, for servers and buckets) in
-`-Dcopybot.devPluginPaths`: `copybot-plugin/copybot-plugin-notify-email/target;copybot-plugin/copybot-plugin-notify-webhook/target;copybot-plugin/copybot-plugin-archive/target;copybot-plugin/copybot-plugin-exec/target;copybot-plugin/copybot-plugin-ffmpeg/target;copybot-plugin/copybot-plugin-remote/target`
+first. A dev run of the UI also needs the folders of the run-end plugins (and of `exec` and `ffmpeg`, to run programs and ffmpeg, `remote`, for servers and buckets, and `mtp`, for phones over USB) in
+`-Dcopybot.devPluginPaths`: `copybot-plugin/copybot-plugin-notify-email/target;copybot-plugin/copybot-plugin-notify-webhook/target;copybot-plugin/copybot-plugin-archive/target;copybot-plugin/copybot-plugin-exec/target;copybot-plugin/copybot-plugin-ffmpeg/target;copybot-plugin/copybot-plugin-remote/target;copybot-plugin/copybot-plugin-mtp/target`
 (add them to the run configuration yourself). The data folder is then `copybot-ui/src/dev/`, where `prefs.json` and
 `logs/` are written (git-ignored).
 
@@ -1308,7 +1365,7 @@ idea where to start again. Copybot is built around a few rules:
 |---|---|
 | [`copybot-engine`](copybot-engine) | The engine, the CLI, the plugin API (`com.copybot.plugin.api.*`) and the built-in `file.read` / `file.write` actions |
 | [`copybot-ui`](copybot-ui) | The JavaFX desktop application and its packaging |
-| [`copybot-plugin`](copybot-plugin) | Plugins shipped with the project: `metadata-extractor`, the optional `gps-zone`, and the end-of-run actions `notify-email`, `notify-webhook` and `archive`, `exec` (any program), `ffmpeg` (video, HEIC and thumbnails, over `exec`), and `remote` (SFTP, FTP / FTPS and S3 sources and targets) |
+| [`copybot-plugin`](copybot-plugin) | Plugins shipped with the project: `metadata-extractor`, the optional `gps-zone`, and the end-of-run actions `notify-email`, `notify-webhook` and `archive`, `exec` (any program), `ffmpeg` (video, HEIC and thumbnails, over `exec`), `remote` (SFTP, FTP / FTPS and S3 sources and targets), and `mtp` (phones and cameras over USB, Windows) |
 | [`copybot-plugin-demo`](copybot-plugin-demo) | Demo plugins exercising module isolation, versions and dependencies |
 | [`copybot-dependencies`](copybot-dependencies) | Shared dependency versions |
 
