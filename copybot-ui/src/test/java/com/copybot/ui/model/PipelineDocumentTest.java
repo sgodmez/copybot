@@ -362,6 +362,82 @@ public class PipelineDocumentTest {
         assertFalse(tree(document.toJson()).has("archives"));
     }
 
+    @Test
+    public void readsAndWritesSourceCleanup() {
+        PipelineDocument document = PipelineDocument.parse(PIPELINE);
+        assertEquals(0, document.copiedAfterDays());
+        assertEquals(0, document.allAfterDays());
+        assertEquals("file", document.copiedAfterAge());
+
+        document.setCopiedAfter(30, "copy");
+        document.setAllAfter(365);
+        assertTrue(document.isModified());
+        assertEquals(tree("{\"copiedAfter\":{\"days\":30,\"age\":\"copy\"},\"allAfter\":{\"days\":365}}"),
+                tree(document.toJson()).getAsJsonObject("sourceCleanup"));
+        PipelineDocument read = PipelineDocument.parse(document.toJson());
+        assertEquals(30, read.copiedAfterDays());
+        assertEquals("copy", read.copiedAfterAge());
+        assertEquals(365, read.allAfterDays());
+
+        document.setCopiedAfter(7, "file"); // the default age is not written
+        assertEquals(tree("{\"days\":7}"), tree(document.toJson()).getAsJsonObject("sourceCleanup")
+                .getAsJsonObject("copiedAfter"));
+        assertThrows(IllegalArgumentException.class, () -> document.setCopiedAfter(30, "never"));
+        assertThrows(IllegalArgumentException.class, () -> document.setAllAfter(-1));
+    }
+
+    @Test
+    public void emptyCleanupBlockIsRemoved() {
+        PipelineDocument document = PipelineDocument.parse(PIPELINE);
+        document.setCopiedAfter(30, "file");
+        document.setAllAfter(10);
+        document.setCopiedAfter(0, "file");
+        assertTrue(tree(document.toJson()).getAsJsonObject("sourceCleanup").has("allAfter"));
+        document.setAllAfter(0);
+        assertFalse(tree(document.toJson()).has("sourceCleanup"), "no residual empty block");
+
+        PipelineDocument untouched = PipelineDocument.parse(PIPELINE);
+        untouched.setCopiedAfter(0, "file");
+        assertFalse(untouched.isModified());
+    }
+
+    @Test
+    public void emptyCleanupBlockIsRemovedFromYamlToo() throws IOException {
+        Path file = tempDir.resolve("p.yaml");
+        Files.writeString(file, "outStep:\n  action: file.write\n  actionConfig:\n    outPattern: x/{name}\n"
+                + "resume:\n  mode: state\nsourceCleanup:\n  allAfter:\n    days: 5\n");
+        PipelineDocument document = PipelineDocument.load(file);
+        assertEquals(5, document.allAfterDays());
+        document.setAllAfter(0);
+        document.save(file);
+        String text = Files.readString(file);
+        assertFalse(text.contains("sourceCleanup"), text);
+        assertFalse(text.trim().startsWith("{"), "still YAML: " + text);
+    }
+
+    @Test
+    public void copiedAfterDisablesDeleteSource() {
+        PipelineDocument document = PipelineDocument.parse("{\"outStep\":{\"action\":\"file.write\","
+                + "\"actionConfig\":{\"outPattern\":\"x/{name}\",\"deleteSource\":true}}}");
+        document.setCopiedAfter(30, "file");
+        JsonObject config = tree(document.toJson()).getAsJsonObject("outStep").getAsJsonObject("actionConfig");
+        assertFalse(config.has("deleteSource"));
+        assertEquals("x/{name}", config.get("outPattern").getAsString());
+    }
+
+    @Test
+    public void allAfterDisabledWithoutResume() {
+        PipelineDocument document = PipelineDocument.parse("{\"outStep\":{\"action\":\"file.write\"}}");
+        assertFalse(document.allAfterAvailable());
+        assertThrows(IllegalStateException.class, () -> document.setAllAfter(10));
+        document.setResumeMode("state");
+        assertTrue(document.allAfterAvailable());
+        document.setAllAfter(10);
+        document.setResumeMode(null); // the engine refuses allAfter without resume: it goes with it
+        assertEquals(0, document.allAfterDays());
+        assertFalse(tree(document.toJson()).has("sourceCleanup"));
+    }
+
     private static PipelineDocument withFileRead(String actionConfig, String... rules) {
         PipelineDocument document = PipelineDocument.parse("{\"inSteps\":[{\"action\":\"file.read\","
                 + "\"actionConfig\":" + actionConfig + "}]}");

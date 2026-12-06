@@ -82,6 +82,7 @@
       <Label fx:id="conflictLabel" managed="false" maxWidth="Infinity" style="-fx-background-color: #fdecd2; -fx-text-fill: #7a4100; -fx-padding: 6;" visible="false" wrapText="true" />
       <!-- the photos whose time zone the GPS suggests (optional gps-zone plugin) -->
       <Label fx:id="suggestionLabel" managed="false" maxWidth="Infinity" style="-fx-background-color: #fdecd2; -fx-text-fill: #7a4100; -fx-padding: 6;" visible="false" wrapText="true" />
+      <Label fx:id="cleanupLabel" managed="false" maxWidth="Infinity" style="-fx-background-color: #fdecd2; -fx-text-fill: #7a4100; -fx-padding: 6;" visible="false" wrapText="true" />
       <!-- the archives unfolded at the listing and those to download -->
       <Label fx:id="archivesLabel" managed="false" maxWidth="Infinity" visible="false" wrapText="true" />
       <HBox alignment="CENTER_LEFT" spacing="6.0">

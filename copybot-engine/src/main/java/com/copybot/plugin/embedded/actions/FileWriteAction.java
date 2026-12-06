@@ -1,5 +1,6 @@
 package com.copybot.plugin.embedded.actions;
 
+import com.copybot.engine.cleanup.SourceRemover;
 import com.copybot.exception.CopybotException;
 import com.copybot.plugin.api.action.AbstractActionWithConfig;
 import com.copybot.plugin.api.action.Companion;
@@ -123,7 +124,7 @@ public class FileWriteAction extends AbstractActionWithConfig<FileWriteConfig> i
      */
     @Override
     public WriteResult write(WorkItem workItem, WriteContext context) {
-        if (workItem.isSourceKept() && settings.deleteSource() && keptWarned.compareAndSet(false, true)) {
+        if (workItem.isSourceKept() && !workItem.isSourceDeletionDeferred() && settings.deleteSource() && keptWarned.compareAndSet(false, true)) {
             // an out step has no run warning channel: logged, once per run and step
             LOGGER.log(System.Logger.Level.WARNING,
                     "file.write: deleteSource is ignored for a secondary output, the source is kept");
@@ -362,20 +363,23 @@ public class FileWriteAction extends AbstractActionWithConfig<FileWriteConfig> i
      * @throws CopybotException write.delete-source.failed
      */
     static void deleteSource(FileWriteSettings settings, WorkItem workItem, Path target) {
+        if (workItem.isSourceDeletionDeferred()) {
+            workItem.requestSourceDeletion(); // the engine deletes it later; before the guards: copiedAfter is the permission
+            return;
+        }
         if (!settings.deleteSource() || workItem.isDeleted() || workItem.isSourceKept()) {
             return; // nothing asked, already gone, or a secondary output: the main output still reads it
         }
         if (!workItem.isLocal()) {
-            if (workItem.getSourceDeleter().isPresent()) {
-                try {
-                    workItem.getSourceDeleter().get().delete();
-                } catch (IOException e) {
-                    throw CopybotException.ofResource(e, "write.delete-source.failed",
-                            workItem.getSourceLocationDisplay(), target);
-                }
-                workItem.setDeleted(true);
+            try {
+                if (SourceRemover.delete(workItem)) {
+                    workItem.setDeleted(true);
+                } // without deleter: not an original source Copybot could delete
+            } catch (IOException e) {
+                throw CopybotException.ofResource(e, "write.delete-source.failed",
+                        workItem.getSourceLocationDisplay(), target);
             }
-            return; // without deleter: not an original source Copybot could delete
+            return;
         }
         Path source = workItem.getLocalLocation();
         try {
@@ -383,7 +387,7 @@ public class FileWriteAction extends AbstractActionWithConfig<FileWriteConfig> i
                     && Files.isSameFile(source, target)) {
                 return; // defence in depth: the destination is the source itself, the only copy
             }
-            Files.deleteIfExists(source);
+            SourceRemover.delete(workItem); // a local file: always deleted (or already gone)
             workItem.setDeleted(true);
         } catch (IOException e) {
             // the copy is done: the next run finds it identical, and retries the deletion with fullHash

@@ -1,16 +1,20 @@
 package com.copybot.engine;
 
 import com.copybot.config.SecretReferences;
+import com.copybot.engine.cleanup.CleanupPass;
+import com.copybot.engine.cleanup.PendingDeletions;
 import com.copybot.engine.listing.GroupingPresetRegistry;
 import com.copybot.engine.pipeline.ConflictCheck;
 import com.copybot.engine.pipeline.ExecutionMode;
 import com.copybot.engine.pipeline.ItemStatus;
+import com.copybot.engine.pipeline.OwnPatternRoots;
 import com.copybot.engine.pipeline.PipelineChecks;
 import com.copybot.engine.pipeline.PipelineConfig;
 import com.copybot.engine.pipeline.PipelineState;
 import com.copybot.engine.pipeline.PipelineStatus;
 import com.copybot.engine.pipeline.PipelineStep;
 import com.copybot.engine.pipeline.PipelineStepConfig;
+import com.copybot.engine.pipeline.SourceCleanupConfig;
 import com.copybot.engine.pipeline.WorkItemExecution;
 import com.copybot.engine.resources.ResourceRegistry;
 import com.copybot.engine.resume.ItemKey;
@@ -54,6 +58,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Runs one pipeline: one virtual thread per listing and per work item,
@@ -217,6 +222,11 @@ public class MainExecutor implements Runnable {
     private final Map<ItemKey, String> ownPatterns = new ConcurrentHashMap<>();
     /** The time zone corrections by item, read and given like {@link #ownPatterns}. */
     private final Map<ItemKey, ZoneCorrection> zoneCorrections = new ConcurrentHashMap<>();
+    /** The sourceCleanup block of the pipeline and its pending list (null: none, or no pipeline file). */
+    private SourceCleanupConfig sourceCleanup;
+    private Path pendingFile;
+    /** The source cleanup of the plan or run, read at the start of its listing phase; null without one. */
+    private volatile CleanupPass cleanup;
 
     private ResumeResolver resolver;
     private ResumeProposal proposal;
@@ -270,6 +280,9 @@ public class MainExecutor implements Runnable {
         this.listingPipe = newListingPipe(pipelineConfig);
         this.itemRunner = newItemRunner();
         this.itemRunner.setConflictCheck(pipelineConfig.conflictCheckMode());
+        this.sourceCleanup = pipelineConfig.sourceCleanup();
+        this.state.setSourceCleanup(SourceCleanupConfig.active(sourceCleanup)); // an empty block: no counters
+        this.pendingFile = pipelinePath == null ? null : PendingDeletions.forPipeline(pipelinePath);
     }
 
     // visible for tests: runs with pre-resolved steps, bypassing PluginEngine, without barrier
@@ -310,6 +323,13 @@ public class MainExecutor implements Runnable {
     // visible for tests: the end-of-run actions, instead of the pipeline's
     void setRunEnd(List<RunEnd.Entry> entries) {
         this.runEnd = new RunEnd(entries);
+    }
+
+    // visible for tests: the sourceCleanup block and its pending list, instead of the pipeline's (once, before the run)
+    void setSourceCleanup(SourceCleanupConfig config, Path pendingFile) {
+        this.sourceCleanup = config;
+        this.state.setSourceCleanup(SourceCleanupConfig.active(config));
+        this.pendingFile = pendingFile;
     }
 
     /**
@@ -675,6 +695,9 @@ public class MainExecutor implements Runnable {
             RunReport report = RunReports.of(pipelinePath, outcome, runStarted, copyStarted, Instant.now(),
                     state.getWorkItems(), List.copyOf(writtenFiles), createdDirectories, state.getWarnings(),
                     state.getFailure(), getRunId());
+            if (state.getSourceCleanup() != null) { // what the source cleanup did, before what the actions publish
+                report = RunReports.with(report, report.warnings(), state.getCleanupCounts().outputs());
+            }
             actions.run(outcome, report, new RunEnd.Run() {
                 @Override
                 public List<String> warnings() {
@@ -721,6 +744,7 @@ public class MainExecutor implements Runnable {
             // It is this run's preparation: its failure is a preparation failure.
             resolveStepsIfNeeded();
             loadOwnPatterns();
+            loadCleanup();
             ResumeProposal streamed = streaming && resume != null ? resumeAtTheListing() : null;
             beginActions(inSteps); // nothing written yet: a failure of beforeAll is a preparation failure
             beginActions(itemSteps);
@@ -728,17 +752,21 @@ public class MainExecutor implements Runnable {
             copyStarted = Instant.now();
             phaseEnd = itemSteps.size();
             itemRunner.setFinalPhase(true);
+            itemRunner.setCleanup(cleanup);
             runListings();
             addWarnings(archives.warnings());
+            Optional<ItemKey> next = Optional.empty();
+            if (streamed != null) {
+                orderedItems = ResumeResolver.order(listedItems); // the keys are frozen since the listing
+                next = nextCursor(streamed.point(), streamed.source());
+            }
+            runCleanupPass(next); // before the afterAll of the steps: a deleter may need its input's session
             endActions();
             commitPhase();
             // like execute(): the final status is published once, after the cursor save and the end-of-run actions
             PipelineStatus status = resolveFinalStatus();
-            if (streamed != null) {
-                orderedItems = ResumeResolver.order(listedItems); // the keys are frozen since the listing
-                if (!listingPipe.failed() && !saveCursor(streamed.point(), streamed.source())) {
-                    status = PipelineStatus.ERROR;
-                }
+            if (streamed != null && !listingPipe.failed() && !saveCursor(next)) {
+                status = PipelineStatus.ERROR;
             }
             addWarnings(archives.keptWarnings());
             finalStatus = status;
@@ -749,7 +777,9 @@ public class MainExecutor implements Runnable {
         } finally {
             listingPoint = null;
             state.setListingInProgress(false);
+            itemRunner.setCleanup(null);
             endActionsQuietly(true);
+            finalStatus = saveCleanup(finalStatus);
             if (finalStatus != null) {
                 finishRun(finalStatus);
             }
@@ -839,6 +869,7 @@ public class MainExecutor implements Runnable {
             }
             resolveStepsIfNeeded();
             loadOwnPatterns();
+            loadCleanup();
             phaseEnd = barrierIndex;
             itemRunner.setFinalPhase(false);
             itemRunner.setDryRunSteps(processSteps());
@@ -882,6 +913,11 @@ public class MainExecutor implements Runnable {
             resolver.apply(proposal.point(), proposal.source(), orderedItems);
             analyseTheSelectedItems();
             projectItems();
+            if (cleanup != null) {
+                // shown only: nothing is deleted nor written; the limit as if the whole plan succeeded
+                cleanup.plan(state.getWorkItems(), resumes()
+                        ? resolver.plannedCursor(orderedItems, proposal.point(), proposal.source()) : Optional.empty());
+            }
             endActions();
             synchronized (phaseLock) {
                 checkCancelled(); // a cancelPreparation() until now stops it; later, it has no effect
@@ -1243,6 +1279,18 @@ public class MainExecutor implements Runnable {
     void applyOverride(ResumePoint override) {
         if (override != null) {
             resolver.apply(override, ResumeSource.MANUAL, orderedItems);
+            replanCleanup(override, ResumeSource.MANUAL);
+        }
+    }
+
+    /**
+     * The resume point was applied again to the plan: the items "allAfter" would delete are forecast again for it
+     * (spec delete-source-by-age §8). Shown only: nothing is deleted.
+     */
+    private void replanCleanup(ResumePoint point, ResumeSource source) {
+        CleanupPass pass = cleanup;
+        if (pass != null && resumes()) {
+            pass.replanAll(state.getWorkItems(), resolver.plannedCursor(orderedItems, point, source));
         }
     }
 
@@ -1271,6 +1319,11 @@ public class MainExecutor implements Runnable {
             } else {
                 resolver.apply(proposedPoint(), proposedSource(), orderedItems);
             }
+        }
+        if (override != null) {
+            replanCleanup(override, ResumeSource.MANUAL);
+        } else {
+            replanCleanup(proposedPoint(), proposedSource());
         }
     }
 
@@ -1435,6 +1488,7 @@ public class MainExecutor implements Runnable {
             if (point.kind() == ResumePoint.Kind.NOT_AT_DESTINATION) {
                 resolver.recheck(zoneRecheck);
                 resolver.apply(point, source, orderedItems);
+                replanCleanup(point, source);
             }
         } catch (RuntimeException e) {
             // never in the way of the end of the analysis: the statuses stay as the analysis left them
@@ -1492,6 +1546,10 @@ public class MainExecutor implements Runnable {
                     .anyMatch(exec -> exec.getStatus() == ItemStatus.PENDING && exec.isAnalysisDeferred());
             beginActions(itemSteps.subList(analysesToo ? 0 : barrierIndex, itemSteps.size()));
             copyStarted = Instant.now();
+            if (cleanup != null) {
+                cleanup.copyStarts(); // a plan prepared yesterday copies today
+            }
+            itemRunner.setCleanup(cleanup);
             for (WorkItemExecution exec : orderedItems) {
                 if (exec.getStatus() == ItemStatus.PENDING) {
                     // an item skipped at the listing, selected again by a manual point, is analysed first
@@ -1499,12 +1557,14 @@ public class MainExecutor implements Runnable {
                 }
             }
             tasks.awaitCompletion();
+            Optional<ItemKey> next = nextCursor(point, source); // once: the limit of the cleanup, then written
+            runCleanupPass(next); // before the afterAll of the steps: a deleter may need its input's session
             endActions();
             commitPhase(); // a cancelled run never writes the cursor, a later cancel never interrupts its write
             // The final status is published once, after the cursor save and the end-of-run actions: a cursor
             // write failure must never be seen by watchers as SUCCESS followed by ERROR.
             PipelineStatus status = resolveFinalStatus();
-            if (!saveCursor(point, source)) {
+            if (!saveCursor(next)) {
                 status = PipelineStatus.ERROR;
             }
             addWarnings(archives.keptWarnings());
@@ -1514,12 +1574,84 @@ public class MainExecutor implements Runnable {
         } catch (RuntimeException | Error e) {
             finalStatus = onPhaseFailed(e, false);
         } finally {
+            itemRunner.setCleanup(null);
             endActionsQuietly(true);
+            finalStatus = saveCleanup(finalStatus);
             if (finalStatus != null) {
                 finishRun(finalStatus);
             }
             archives.releaseAtPhaseEnd();
             endPhase();
+        }
+    }
+
+    /**
+     * Reads the pending list of the source cleanup at the start of a listing phase (spec delete-source-by-age §5).
+     *
+     * @throws CopybotException cleanup.pending.invalid, a preparation failure like an unreadable cursor
+     */
+    private void loadCleanup() {
+        cleanup = null;
+        CleanupPass pass = CleanupPass.of(sourceCleanup, pendingFile);
+        if (pass == null) {
+            return;
+        }
+        PipelineConfig config = pipelineConfig;
+        // the own patterns as they are when the plan or the pass reads them: the plan may change them
+        Supplier<OwnPatternRoots> roots = () -> PipelineChecks.ownPatternRoots(config, List.copyOf(ownPatterns.values()));
+        List<String> warnings = roots.get().warnings().stream().filter(w -> !state.getWarnings().contains(w)).toList();
+        addWarnings(warnings);
+        cleanup = pass.load().guard(roots, PipelineChecks.outputDeletesSource(config));
+    }
+
+    /**
+     * The deletion pass of the source cleanup, once every item of a copy run is finished and before the afterAll of
+     * its steps: never after a listing failure, nor once a cancel is requested. A cancel during the pass stops it.
+     *
+     * @param next the cursor this run will write ({@link #nextCursor}): the limit of "allAfter", else the cursor read
+     */
+    private void runCleanupPass(Optional<ItemKey> next) throws InterruptedException {
+        CleanupPass pass = cleanup;
+        if (pass == null || listingPipe.failed() || cancelRequested) {
+            return;
+        }
+        pass.commit(state.getWorkItems(), warning -> addWarnings(List.of(warning)));
+        List<Path> written = new ArrayList<>();
+        writtenFiles.forEach(file -> written.add(file.target()));
+        state.getWorkItems().forEach(exec -> written.add(exec.getWrittenTarget()));
+        Optional<ItemKey> limit = resumes() ? next.or(resolver::cursor) : Optional.empty();
+        try {
+            pass.run(state.getWorkItems(), written, limit, () -> cancelRequested,
+                    warning -> addWarnings(List.of(warning)));
+        } finally {
+            state.setCleanupCounts(pass.counts());
+        }
+    }
+
+    /**
+     * In the finally block of a copy phase, next to the cursor: the lines of the sources copied in this run added, and
+     * the pending list written when it changed, also on a cancel (it stays exact) and after a listing failure (the
+     * pass did not run then: nothing deleted, no line removed, but the proven copies are listed). Its write failure
+     * fails a run that succeeded, like the cursor's.
+     *
+     * @return the final status of the run
+     */
+    private PipelineStatus saveCleanup(PipelineStatus status) {
+        CleanupPass pass = cleanup;
+        if (pass == null) {
+            return status;
+        }
+        try {
+            pass.commit(state.getWorkItems(), warning -> addWarnings(List.of(warning)));
+            pass.save();
+            return status;
+        } catch (RuntimeException e) {
+            if (status == PipelineStatus.SUCCESS) {
+                state.setFailure(e);
+                return PipelineStatus.ERROR;
+            }
+            state.recordFailureIfAbsent(e);
+            return status;
         }
     }
 
@@ -1608,13 +1740,29 @@ public class MainExecutor implements Runnable {
         }
     }
 
-    /** @return false when the cursor could not be written */
-    private boolean saveCursor(ResumePoint point, ResumeSource source) {
+    /** Whether this run keeps a copy cursor: resume on, a resolver read. */
+    private boolean resumes() {
+        return resume != null && resume.mode() != ResumeMode.NONE && resolver != null;
+    }
+
+    /**
+     * The cursor this run writes once over ({@link ResumeResolver#nextCursor}), computed once its items are finished:
+     * also the limit of the "allAfter" cleanup, before the write. Empty without resume, or when it does not move.
+     */
+    private Optional<ItemKey> nextCursor(ResumePoint point, ResumeSource source) {
+        return resumes() ? resolver.nextCursor(orderedItems, point, source) : Optional.empty();
+    }
+
+    /**
+     * @param next the cursor computed by {@link #nextCursor}, before the cleanup pass
+     * @return false when the cursor could not be written
+     */
+    private boolean saveCursor(Optional<ItemKey> next) {
         if (resume.mode() == ResumeMode.NONE) {
             return true;
         }
         try {
-            resolver.nextCursor(orderedItems, point, source).ifPresent(resume.store()::writeCursor);
+            next.ifPresent(resume.store()::writeCursor);
             return true;
         } catch (RuntimeException e) {
             // the files are copied, but the next resume would not know it: this run is not a success
@@ -1636,6 +1784,11 @@ public class MainExecutor implements Runnable {
             actions.entries().forEach(entry -> addWarnings(warnings, entry.action(), entry.redactor()));
         }
         warnings.addAll(modeWarnings);
+        PipelineConfig cleanupConfig = listingPipe.config();
+        if (cleanupConfig != null) {
+            PipelineChecks.sourceCleanupWarnings(cleanupConfig).stream().filter(warning -> !warnings.contains(warning))
+                    .forEach(warnings::add);
+        }
         state.setWarnings(warnings);
         warningsCollected = true;
     }

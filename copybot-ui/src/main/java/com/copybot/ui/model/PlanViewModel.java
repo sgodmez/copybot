@@ -4,10 +4,14 @@ import com.copybot.engine.ItemDetail;
 import com.copybot.engine.Plan;
 import com.copybot.engine.Projection;
 import com.copybot.engine.TargetProjection;
+import com.copybot.engine.cleanup.CleanupCounts;
+import com.copybot.engine.cleanup.CleanupForecast;
+import com.copybot.engine.cleanup.CleanupPass;
 import com.copybot.engine.pipeline.ExecutionMode;
 import com.copybot.engine.pipeline.ItemStatus;
 import com.copybot.engine.pipeline.PipelineState;
 import com.copybot.engine.pipeline.PipelineStatus;
+import com.copybot.engine.pipeline.SourceCleanupConfig;
 import com.copybot.engine.pipeline.WorkItemExecution;
 import com.copybot.engine.resume.ItemKey;
 import com.copybot.engine.resume.ResumePoint;
@@ -75,8 +79,11 @@ public final class PlanViewModel {
     }
 
     /** CONFLICTS: the files to copy whose target already exists (spec conflict-check §5). */
-    /** SUGGESTED_ZONE: the rows whose time zone the GPS suggests, whatever their status (the whole card checked). */
-    public enum Filter { ALL, TO_COPY, SKIPPED, ERRORS, CONFLICTS, SUGGESTED_ZONE }
+    /**
+     * SUGGESTED_ZONE: the rows whose time zone the GPS suggests, whatever their status (the whole card checked).
+     * TO_DELETE: the rows whose source the cleanup plans to delete (or deleted).
+     */
+    public enum Filter { ALL, TO_COPY, SKIPPED, ERRORS, CONFLICTS, SUGGESTED_ZONE, TO_DELETE }
 
     /**
      * The steps of a preparation: listing the source (total unknown), analysing the files, checking the targets still
@@ -145,6 +152,11 @@ public final class PlanViewModel {
     private Filter filter = Filter.ALL;
     private List<WorkItemExecution> items = List.of();
     private PipelineStatus status;
+    /** The sourceCleanup block of the pipeline (null: none) and what it deleted at the end of the run. */
+    private SourceCleanupConfig sourceCleanup;
+    private CleanupCounts cleanupCounts = CleanupCounts.NONE;
+    /** The sources the engine keeps because one of their executions failed ({@link CleanupPass#keptLocations}). */
+    private Set<String> keptByError = Set.of();
     /** The source is still being listed (only meaningful while preparing). */
     private boolean listing;
     /** The run-end action running now, by its localised name; null outside the run-end actions (spec run-end). */
@@ -313,6 +325,8 @@ public final class PlanViewModel {
      */
     public void update(PipelineState state, List<WorkItemExecution> ordered) {
         status = state.getStatus();
+        sourceCleanup = state.getSourceCleanup();
+        cleanupCounts = state.getCleanupCounts();
         listing = state.isListingInProgress();
         runEndStep = state.getRunEndStep();
         listingComplete = state.isListingComplete();
@@ -328,6 +342,7 @@ public final class PlanViewModel {
         }
         warnings = List.copyOf(all);
         List<WorkItemExecution> listed = List.copyOf(state.getWorkItems());
+        keptByError = sourceCleanup == null ? Set.of() : CleanupPass.keptLocations(listed);
         invalidate(); // the statuses evolve in place: the same rows are counted again
         if (ordered.isEmpty()) {
             // the date is known at the listing: no need to wait for the resume order (the same, by date then name)
@@ -471,6 +486,7 @@ public final class PlanViewModel {
     public List<Filter> filters() {
         return Arrays.stream(Filter.values())
                 .filter(f -> f != Filter.SUGGESTED_ZONE || filter == f || items.stream().anyMatch(PlanViewModel::isSuggested))
+                .filter(f -> f != Filter.TO_DELETE || filter == f || items.stream().anyMatch(this::isCleanupRow))
                 .toList();
     }
 
@@ -918,7 +934,45 @@ public final class PlanViewModel {
             case ERRORS -> i.getStatus() == ItemStatus.ERROR;
             case CONFLICTS -> isConflict(i);
             case SUGGESTED_ZONE -> isSuggested(i);
+            case TO_DELETE -> isCleanupRow(i);
         }).toList();
+    }
+
+    /** A row whose source the cleanup plans to delete, or deleted in this run. */
+    private boolean isCleanupRow(WorkItemExecution item) {
+        return isPlanned(item) || item.isSourceDeletedByCleanup();
+    }
+
+    /**
+     * The cleanup plans to delete the source: the engine's rule, a source in error by any of its executions (this row,
+     * a twin, a fork) is kept.
+     */
+    private boolean isPlanned(WorkItemExecution item) {
+        return CleanupForecast.isPlanned(item, keptByError);
+    }
+
+    /**
+     * The cleanup line of the plan, null without a sourceCleanup block: before the end, "12 sources will be deleted,
+     * including 3 never copied" (the files of "allAfter" this run does not copy; empty without any); after the run, the
+     * three counters of the engine.
+     */
+    public Optional<String> cleanupText() {
+        if (sourceCleanup == null) {
+            return Optional.empty();
+        }
+        if (phase == Phase.FINISHED) {
+            return Optional.of(ResourcesEngine.getString("plan.cleanup.done", cleanupCounts.copiedDeleted(),
+                    cleanupCounts.allDeleted(), cleanupCounts.failed()));
+        }
+        CleanupForecast forecast = CleanupForecast.of(items);
+        return forecast.planned() == 0 ? Optional.empty()
+                : Optional.of(ResourcesEngine.getString("plan.cleanup.planned", forecast.planned(),
+                forecast.neverCopied()));
+    }
+
+    /** The status of a row of this plan: {@link #statusText(WorkItemExecution, SourceCleanupConfig)} with its cleanup. */
+    public String rowStatus(WorkItemExecution item) {
+        return statusText(item, sourceCleanup, phase != Phase.FINISHED && isPlanned(item));
     }
 
     /** A file left to copy whose target already exists, as the plan checked it. */
@@ -1129,7 +1183,7 @@ public final class PlanViewModel {
         // the full status: for a file the resume point skips, its reason (the column only says "Skipped")
         Optional<String> reason = statusTooltip(item);
         lines.add(ResourcesEngine.getString("plan.detail.status", reason.isPresent()
-                ? ResourcesEngine.getString("item.status.SKIPPED", reason.get()) : statusText(item)));
+                ? ResourcesEngine.getString("item.status.SKIPPED", reason.get()) : statusText(item, null, false)));
         correctionText(item).ifPresent(lines::add);
         // a remark left at execution by a process step (the dry-run ones are on the step lines)
         if (source.getMetadatas().raw().get(WorkItemMetadata.NOTE) instanceof String note && !note.isEmpty()) {
@@ -1329,6 +1383,37 @@ public final class PlanViewModel {
 
     /** "To copy", "Waiting — resources", "Copying 42 %", "Copied", "Skipped — reason", "Error — message" (spec desktop-ui §2). */
     public static String statusText(WorkItemExecution item) {
+        return statusText(item, null);
+    }
+
+    /**
+     * The status with its cleanup suffix, "To copy · source deleted at the end (copied more than 3 days ago)", "Copied ·
+     * source deleted" once the source was deleted, by the cleanup or at once by its output's deleteSource (shown with
+     * or without a sourceCleanup block); the planned deletions only with a sourceCleanup block. Planned deletions
+     * never say "at once": with copiedAfter, a source waits for its age.
+     */
+    public static String statusText(WorkItemExecution item, SourceCleanupConfig cleanup) {
+        return statusText(item, cleanup, true);
+    }
+
+    private static String statusText(WorkItemExecution item, SourceCleanupConfig cleanup, boolean showPlanned) {
+        String status = baseStatusText(item);
+        if (item.isSourceDeletedByCleanup() || item.getWorkItem().isDeleted()) {
+            return status + CLEANUP_SEPARATOR + ResourcesEngine.getString("item.status.cleanup.done");
+        }
+        Integer days = cleanup == null || !showPlanned || item.getStatus() == ItemStatus.ERROR ? null
+                : switch (item.getCleanupPlanned()) {
+                    case COPIED -> cleanup.copiedAfter() == null ? null : cleanup.copiedAfter().days();
+                    case ALL -> cleanup.allAfter() == null ? null : cleanup.allAfter().days();
+                    case NONE -> null;
+                };
+        return days == null ? status : status + CLEANUP_SEPARATOR
+                + ResourcesEngine.getString("item.status.cleanup." + item.getCleanupPlanned().name(), days);
+    }
+
+    private static final String CLEANUP_SEPARATOR = " \u00b7 ";
+
+    private static String baseStatusText(WorkItemExecution item) {
         return switch (item.getStatus()) {
             case PENDING -> {
                 if (!item.isPrepared()) {

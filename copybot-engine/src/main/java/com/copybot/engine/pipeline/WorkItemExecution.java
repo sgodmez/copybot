@@ -4,9 +4,11 @@ import com.copybot.engine.Projection;
 import com.copybot.engine.resume.ItemKey;
 import com.copybot.plugin.api.action.TargetCheck;
 import com.copybot.plugin.api.action.WorkItem;
+import com.copybot.plugin.api.action.WorkItemMetadata;
 import com.copybot.plugin.api.action.WorkStatus;
 
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -30,6 +32,16 @@ public class WorkItemExecution {
         SKIPPED,
         /** DONE, filtered out by a process step: nothing written. */
         FILTERED
+    }
+
+    /** What the source cleanup plans for the source of an item (spec delete-source-by-age §8). */
+    public enum CleanupPlanned {
+        /** Nothing: the source stays. */
+        NONE,
+        /** Deleted at the end of the run: copied more than N days ago ("copiedAfter"). */
+        COPIED,
+        /** Deleted at the end of the run: older than N days and passed by the copy cursor ("allAfter"). */
+        ALL
     }
 
     /** How a secondary output ended for an item (spec secondary-outputs §4). */
@@ -108,11 +120,61 @@ public class WorkItemExecution {
     private final AtomicBoolean finished = new AtomicBoolean();
     /** What each secondary output did for this item, in the order they ran. */
     private final List<BranchResult> branchResults = new CopyOnWriteArrayList<>();
+    /** The item as it was listed, before any step replaced it (a fork: its parent's is the one, see the getter). */
+    private final WorkItem listedItem;
+    /** The size and modification date of the source when it was listed, kept from the steps that may change them. */
+    private final Long listedSize;
+    private final Instant listedModified;
+    private volatile CleanupPlanned cleanupPlanned = CleanupPlanned.NONE;
+    private volatile boolean sourceDeletedByCleanup;
 
     public WorkItemExecution(WorkItem wi, List<PipelineStep<?>> pipelineSteps) {
         this.wi = wi;
         this.pipelineSteps = List.copyOf(pipelineSteps);
         this.listedPath = wi.isLocal() ? wi.getLocalLocation() : null;
+        this.listedItem = wi;
+        this.listedSize = wi.getMetadatas().getSize();
+        this.listedModified = wi.getMetadatas().getTime(WorkItemMetadata.LAST_MODIFIED).orElse(null);
+    }
+
+    /**
+     * The item as it was listed, with its companions: the source the cleanup deletes; for a fork, the one of the item
+     * it was forked from.
+     */
+    public WorkItem getListedItem() {
+        return parent != null ? parent.getListedItem() : listedItem;
+    }
+
+    /** The size of the source when it was listed (a fork: its parent's); null when the listing did not tell. */
+    public Long getListedSize() {
+        return parent != null ? parent.getListedSize() : listedSize;
+    }
+
+    /** The modification date of the source when it was listed (a fork: its parent's); null when unknown. */
+    public Instant getListedModified() {
+        return parent != null ? parent.getListedModified() : listedModified;
+    }
+
+    /** Whether a process step forked this execution from another one. */
+    public boolean isFork() {
+        return parent != null;
+    }
+
+    public CleanupPlanned getCleanupPlanned() {
+        return cleanupPlanned;
+    }
+
+    public void setCleanupPlanned(CleanupPlanned cleanupPlanned) {
+        this.cleanupPlanned = cleanupPlanned;
+    }
+
+    /** Whether the source cleanup deleted the source of this item in this run. */
+    public boolean isSourceDeletedByCleanup() {
+        return sourceDeletedByCleanup;
+    }
+
+    public void setSourceDeletedByCleanup() {
+        this.sourceDeletedByCleanup = true;
     }
 
     /**

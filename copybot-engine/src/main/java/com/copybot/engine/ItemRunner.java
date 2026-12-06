@@ -1,5 +1,6 @@
 package com.copybot.engine;
 
+import com.copybot.engine.cleanup.CleanupPass;
 import com.copybot.engine.pipeline.ConflictCheck;
 import com.copybot.engine.pipeline.ItemStatus;
 import com.copybot.engine.pipeline.PipelineState;
@@ -74,6 +75,8 @@ final class ItemRunner {
     private volatile List<PipelineStep<IProcessAction>> dryRunSteps;
     /** How far the plan checks the existing targets (spec conflict-check §1). */
     private volatile ConflictCheck conflictCheck = ConflictCheck.QUICK;
+    /** The source cleanup of the copy phase: marks the item the main output gets; null otherwise. */
+    private volatile CleanupPass cleanup;
 
     ItemRunner(ResourceRegistry registry, PipelineState state, TaskGroup tasks, CoalescingNotifier<PipelineState> notifier,
                WriteContext writeContext, Supplier<ItemLayout> layout, Supplier<PipelineStep<IOutAction>> outStep,
@@ -103,6 +106,11 @@ final class ItemRunner {
 
     void setDryRunSteps(List<PipelineStep<IProcessAction>> dryRunSteps) {
         this.dryRunSteps = dryRunSteps;
+    }
+
+    /** @param cleanup the source cleanup of the copy phase that starts, null for the other phases */
+    void setCleanup(CleanupPass cleanup) {
+        this.cleanup = cleanup;
     }
 
     /** How far the plan checks the existing targets; from the pipeline, quick without one. */
@@ -453,6 +461,16 @@ final class ItemRunner {
      * watcher through {@link WorkItemExecution#getWorkStatus()}.
      */
     private StepOutcome runStepOfItem(WorkItemExecution exec, PipelineStep<?> step, int stepIndex, int toStep) {
+        CleanupPass pass = cleanup;
+        if (pass != null && finalPhase && step.getAction() instanceof IOutAction) {
+            // the main output (a secondary one never comes here): the item it gets carries the deferred mark, which
+            // every call of the step sees, its lifecycle calls included (spec delete-source-by-age §5)
+            WorkItem marked = pass.mark(exec);
+            if (marked != null) {
+                exec.replaceWorkItem(marked);
+                pass.handed(exec, marked);
+            }
+        }
         WorkItem item = exec.getWorkItem();
         exec.stepBegan(stepIndex, item);
         return aroundStep(exec, step, stepIndex, item, progress -> runStep(exec, step, stepIndex, toStep, progress));

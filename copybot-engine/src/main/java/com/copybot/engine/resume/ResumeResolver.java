@@ -28,6 +28,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 /**
@@ -262,6 +263,34 @@ public final class ResumeResolver {
         if (pointToCheck && source == ResumeSource.DESTINATION) {
             return Optional.empty();
         }
+        Optional<ItemKey> next = cursorAfter(ordered, point, source, ResumeResolver::succeeded);
+        if (next.isEmpty() || next.equals(previousCursor)) {
+            return Optional.empty();
+        }
+        return next;
+    }
+
+    /** The cursor read from the state file ({@link #readCursor}); empty when there is none, or in mode none. */
+    public Optional<ItemKey> cursor() {
+        return previousCursor;
+    }
+
+    /**
+     * The cursor after the run if the whole plan succeeds: like {@link #nextCursor}, every selected item still to copy
+     * (PENDING) counted a success; the cursor read when nothing moves it (empty without any). A forecast for the plan
+     * (spec delete-source-by-age §8): the real cursor depends on the final statuses.
+     */
+    public Optional<ItemKey> plannedCursor(List<WorkItemExecution> ordered, ResumePoint point, ResumeSource source) {
+        if (pointToCheck && source == ResumeSource.DESTINATION) {
+            return previousCursor;
+        }
+        return cursorAfter(ordered, point, source,
+                item -> item.getStatus() == ItemStatus.PENDING && !item.hasFailedFork() || succeeded(item));
+    }
+
+    /** The greatest of the cursor read, the automatic point and the last item of the first run of successes. */
+    private Optional<ItemKey> cursorAfter(List<WorkItemExecution> ordered, ResumePoint point, ResumeSource source,
+                                         Predicate<WorkItemExecution> succeeded) {
         ItemKey lastSuccess = null;
         for (WorkItemExecution item : ordered) {
             // the frozen key: a step after the barrier may have replaced the work item
@@ -269,20 +298,16 @@ public final class ResumeResolver {
             if (key.isEmpty() || !point.selects(key.get())) {
                 continue;
             }
-            if (!succeeded(item)) {
+            if (!succeeded.test(item)) {
                 break;
             }
             lastSuccess = key.get();
         }
         ItemKey automaticPoint = (source == ResumeSource.STATE || source == ResumeSource.DESTINATION)
                 && point.kind() == ResumePoint.Kind.AFTER ? point.key() : null;
-        Optional<ItemKey> next = Stream.of(previousCursor.orElse(null), automaticPoint, lastSuccess)
+        return Stream.of(previousCursor.orElse(null), automaticPoint, lastSuccess)
                 .filter(k -> k != null)
                 .max(Comparator.naturalOrder());
-        if (next.isEmpty() || next.equals(previousCursor)) {
-            return Optional.empty();
-        }
-        return next;
     }
 
     /**

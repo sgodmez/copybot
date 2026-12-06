@@ -195,6 +195,11 @@ final class SafeFileWriter {
         }
     }
 
+    /** The written bytes are forced to the storage before a source may go: deleted now, or by the engine later. */
+    static boolean forcesToDisk(FileWriteSettings settings, WorkItem item) {
+        return settings.deleteSource() || item.isSourceDeletionDeferred();
+    }
+
     /**
      * Copies the item into the channel, then closes it. When the source is deleted after the copy, the
      * written bytes are forced to the storage first: the source must never go while the copy is only in cache.
@@ -204,7 +209,7 @@ final class SafeFileWriter {
     private Written copyAndClose(WorkItem item, FileChannel channel, Path file, IntConsumer percent) throws IOException {
         try (channel) {
             Written written = copy(item, Channels.newOutputStream(channel), DiskTraffic.global().on(file), percent);
-            if (settings.deleteSource()) {
+            if (forcesToDisk(settings, item)) {
                 channel.force(true);
             }
             return written;

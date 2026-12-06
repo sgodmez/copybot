@@ -14,6 +14,11 @@ public interface IOutAction extends IAction {
      * An item marked {@link WorkItem#isSourceKept() source kept} (the copy a secondary output receives, whose source
      * the main output still has to read) is written as any other, but its source is never deleted, whatever the
      * action's own settings: an action that deletes sources must check the mark.
+     * <p>
+     * An item marked {@link WorkItem#isSourceDeletionDeferred() deferred} (always also source kept) is a source the
+     * engine deletes later: where the action would have deleted it (written and verified, or identical proven), it
+     * calls {@link WorkItem#requestSourceDeletion()} and deletes nothing, whatever its own deleteSource setting. It
+     * tests this mark before the source kept one. An action that ignores the mark deletes nothing (source kept).
      */
     WriteResult write(WorkItem workItem, WriteContext context);
 

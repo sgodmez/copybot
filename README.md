@@ -81,7 +81,7 @@ folders, [companion files and archive unfolding](#companion-files-and-archives),
   `conflictCheck` is `quick` by default (existence and size, one access per
   file), `full` (the copy's own comparison, so the plan says exactly what will
   be skipped, renamed or overwritten) or `none`.
-- **Resume where the last import stopped.** A cursor (capture date and file
+- **Resume where the last import stopped.** A cursor (file modification date and file
   name) is saved next to the pipeline after each run. It marks the end of the
   longest run of successful files. Copybot can also look at what is already
   at the destination: from the end for a large tree (after the last file
@@ -245,7 +245,8 @@ resume:
 
 YAML 1.2 rules apply: `no`, `on` and `yes` are text, not booleans; a key
 written twice is refused; quote a value that would otherwise read as a number
-(`'1.10'`). The resume cursor stays a JSON file (`x.state.json`).
+(`'1.10'`). The resume cursor stays a JSON file (`x.state.json`). The list of copied files
+waiting to be deleted (*Source cleanup*) is a text file, `x.pending.tsv`.
 
 A step without `plugin` uses the actions built into the engine. Each step can
 also set `maxConcurrency`, extra `resources`, or the plugin `version` to use
@@ -467,6 +468,60 @@ output only. Not supported: a branch inside a branch, branches in parallel for
 one item, conflict check of the branches in the plan, companion files in
 branches, conditional branches (a filter at the head of the branch does the
 job: every step accepts `filterCondition`).
+
+## Source cleanup
+
+`deleteSource` deletes a source as soon as its copy is verified. `sourceCleanup`
+deletes sources later, once they are old enough, in the editor's *Source cleanup*
+section or in the pipeline (JSON and YAML):
+
+```json
+"sourceCleanup": {
+  "copiedAfter": { "days": 30, "age": "file" },
+  "allAfter":    { "days": 365 }
+}
+```
+
+`days` is a whole number, at least 1. Ages count calendar days in the system's
+time zone: a file is old enough when its date is before the start of the day
+`today - days`. Nothing is ever deleted in the plan, a preview or a dry run, after
+a failed listing or after a cancel (what is already deleted stays deleted).
+Archive entries are never deleted this way. The run summary, the CLI and the
+run-end report (`sourceCleanup.copiedDeleted`, `allDeleted`, `failed`) give the
+counts; the plan marks the rows (*source deleted at the end*), has a *Sources to
+delete* filter and says how many sources will be deleted, how many of them were
+never copied.
+
+**`copiedAfter`: files copied, deleted after N days.** Each file copied and
+verified by the main output is noted in `x.pending.tsv`, next to the pipeline
+(copy day, modification date, size, location). At the end of a later run its
+source is deleted once old enough, counted from `age`: `file` (the default, the
+file's modification date, which on a phone or a camera is the shot) or `copy`
+(the day Copybot copied it). It works without a resume cursor and does not look
+at the destination again. A line matches a source only if the location and the
+size are the same and the date is the same (give or take an hour); otherwise the
+line is dropped and the file is not deleted. With `copiedAfter`, `deleteSource`
+on the main output waits for the age instead of deleting at once (the editor
+unticks and greys it out). A file that a later plan ignores but that has an old
+line is still deleted: it was copied earlier. A source listed twice with one
+copy in error is kept. After a failed listing nothing is deleted, but the
+proven copies are still noted; lines of files no longer listed are dropped only
+when their folder was listed in this run.
+
+**`allAfter`: every old file, copied or not.** Deletes every listed source older
+than N days (by its modification date), up to the copy cursor, *even if it was
+never copied*: ignored or filtered files, late arrivals. Think of it as "what
+the copy has gone past, older than N days, goes". It needs a resume mode (it is
+refused with `none`, or when an output folder is inside an input folder).
+Never deleted: a file in error in this run, a file with no date or dated 1970
+(`EPOCH`, "no date"), an archive entry, a target written in this run, and
+anything after the cursor. The cursor is the value written at the end of the
+run. It can jump forward when the destination probe finds a later point, or
+after a later `--from-date` / `--from-file`; this is deliberate: whoever moves
+the starting point accepts that what lies before it is old and handled.
+
+Warnings are shown at load for archives that are unfolded, and for `copiedAfter`
+with a verification other than `readBack`.
 
 ## Programs (the exec plugin)
 
@@ -1022,6 +1077,13 @@ around each file (see the `IAction` javadoc).
 
 The rest of the API, by need (see each javadoc):
 
+- **Deferred source deletion (API 1.3).** With `sourceCleanup.copiedAfter`, the
+  engine marks each item with `WorkItem.setSourceDeletionDeferred(true)`; an out
+  action that would delete the source (`deleteSource`) calls
+  `WorkItem.requestSourceDeletion()` instead, and the engine deletes it later
+  (`isSourceDeletionDeferred`, `isSourceDeletionRequested`). An output that
+  ignores the mark gets items with the source kept, so it deletes nothing.
+
 - **Run-end actions.** `IRunEndAction.runEnded(RunReport, RunEndContext)`,
   listed by `IPlugin.getRunEndActions()`: runs once after the run with the
   report of what it did; `RunEndContext.publish` hands values to the next
@@ -1087,7 +1149,7 @@ every module (`com.copybot.plugin.api.*`, `com.copybot.utils`,
 own, `X.Y`, distinct from the version of Copybot: the property
 `copybot.plugin.api.version` of the root `pom.xml`, which the build makes the
 module version of `com.copybot.engine` (`jar --describe-module` shows
-`com.copybot.engine@1.2` for the current API, 1.2). A plugin declares the API it was built for without
+`com.copybot.engine@1.3` for the current API, 1.3). A plugin declares the API it was built for without
 doing anything, since `javac` records the version of the engine module it
 compiles against in the plugin's `requires com.copybot.engine`. A plugin runs
 on every Copybot whose API has the same major version and a minor version at
@@ -1375,12 +1437,12 @@ The design specifications and implementation plans are in
 ## Status
 
 Copybot is under active development. The pipeline format and the plugin API
-(1.2 today) may still change. Built: the plan, auto and streaming modes, safe
+(1.3 today) may still change. Built: the plan, auto and streaming modes, safe
 writes and conflict policies, resume, companion files and archive unfolding,
 secondary outputs, run-end actions (program, e-mail, webhook, ZIP with
 checksums) and a secrets vault, external programs and ffmpeg (video, HEIC to
-JPEG, thumbnails), and SFTP, FTP / FTPS and S3 sources and targets. Not built
-yet: a Google Takeout plugin, phones over MTP, detecting a card when it is
+JPEG, thumbnails), SFTP, FTP / FTPS and S3 sources and targets, and phones
+over MTP (Windows). Not built yet: a Google Takeout plugin, detecting a card when it is
 inserted, step priorities, WebDAV and SMB (use a mounted share), and retrying
 a failed transfer within a run.
 

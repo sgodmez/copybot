@@ -4,6 +4,7 @@ import com.copybot.config.SecretStore;
 import com.copybot.engine.CopybotEngine;
 import com.copybot.engine.Execution;
 import com.copybot.engine.Plan;
+import com.copybot.engine.cleanup.CleanupCounts;
 import com.copybot.engine.pipeline.ItemStatus;
 import com.copybot.engine.pipeline.PipelineState;
 import com.copybot.engine.pipeline.PipelineStatus;
@@ -185,13 +186,13 @@ public class Copybot implements Callable<Integer> {
         }
         PipelineStatus status = awaitCancellingOnCtrlC(execution);
         if (status == PipelineStatus.CANCELLED) {
-            System.out.println("Cancelled !");
-            return EXIT_CANCELLED;
+            return cancelled(execution.getState());
         }
         if (status == PipelineStatus.ERROR && execution.getState().isPreparationFailed()) {
             return failed(execution.getState());
         }
         System.out.println("Done !");
+        printCleanup(execution.getState());
         report(execution.getState());
         return status == PipelineStatus.SUCCESS ? EXIT_SUCCESS : EXIT_FAILED;
     }
@@ -274,6 +275,21 @@ public class Copybot implements Callable<Integer> {
     // visible for tests: the Ctrl+C hook registered while an execution runs, null otherwise
     Thread cancelHook() {
         return cancelHook;
+    }
+
+    /** A cancelled copy: the cleanup counters too, as the pass may have deleted sources before the cancel. */
+    static int cancelled(PipelineState state) {
+        System.out.println("Cancelled !");
+        printCleanup(state);
+        return EXIT_CANCELLED;
+    }
+
+    /** The source cleanup counters on stdout, only when the pipeline has a sourceCleanup block (spec delete-source-by-age section 8). */
+    static void printCleanup(PipelineState state) {
+        if (state.getSourceCleanup() != null) {
+            CleanupCounts counts = state.getCleanupCounts();
+            System.out.println(ResourcesEngine.getString("cli.cleanup", counts.copiedDeleted(), counts.allDeleted(), counts.failed()));
+        }
     }
 
     /** Reports on stderr the pipeline failure (listing, cursor write...) and every item in error. */

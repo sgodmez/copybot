@@ -57,16 +57,35 @@ public final class ArchiveSources {
      * nothing).
      */
     SourceDeleter entryDeleter(WorkItem archive) {
-        boolean[] done = {false};
-        return () -> {
-            synchronized (done) {
-                if (done[0]) {
+        return new EntryDeleter(archive);
+    }
+
+    /**
+     * Whether this item is an entry of an unfolded archive (its deleter releases the entry): the source cleanup leaves
+     * it out (spec delete-source-by-age §7). A nested archive copied as it is has no deleter: it cannot be deleted.
+     */
+    public static boolean isEntry(WorkItem item) {
+        return item.getSourceDeleter().filter(EntryDeleter.class::isInstance).isPresent();
+    }
+
+    private final class EntryDeleter implements SourceDeleter {
+        private final WorkItem archive;
+        private boolean done;
+
+        EntryDeleter(WorkItem archive) {
+            this.archive = archive;
+        }
+
+        @Override
+        public void delete() throws IOException {
+            synchronized (this) {
+                if (done) {
                     return;
                 }
-                done[0] = true;
+                done = true;
             }
             release(archive);
-        };
+        }
     }
 
     /**

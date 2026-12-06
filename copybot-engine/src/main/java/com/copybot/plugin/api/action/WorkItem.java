@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 public class WorkItem {
@@ -30,6 +31,9 @@ public class WorkItem {
     private SourceDeleter sourceDeleter; // deletes a source that is not a local file, null: none
     private List<Companion> companions = List.of();
     private boolean sourceKept = false; // a secondary output's copy: no out step deletes the source
+    private boolean sourceDeletionDeferred = false; // the engine deletes the source later: the out step only requests it
+    /** Shared by the copies of an item: a request made on a copy reaches the item the engine holds. */
+    private AtomicBoolean sourceDeletionRequested = new AtomicBoolean();
     private final WorkItemMetadata metadatas = new WorkItemMetadata();
 
 
@@ -55,6 +59,8 @@ public class WorkItem {
         copy.sourceDeleter = sourceDeleter;
         copy.companions = companions;
         copy.sourceKept = sourceKept;
+        copy.sourceDeletionDeferred = sourceDeletionDeferred;
+        copy.sourceDeletionRequested = sourceDeletionRequested;
         copy.metadatas.raw().putAll(metadatas.raw());
         copy.metadatas.display().putAll(metadatas.display());
         return copy;
@@ -191,7 +197,36 @@ public class WorkItem {
     public WorkItem withSourceKept() {
         WorkItem copy = copyForDryRun();
         copy.sourceKept = true;
+        copy.sourceDeletionDeferred = false; // a branch copy never asks for a deletion
         return copy;
+    }
+
+    /**
+     * Whether the engine deletes the source of this item later (plugin API 1.3, "delete the source after N days"):
+     * set by the engine on an item that is also {@link #isSourceKept() source kept}, so that an out action which
+     * ignores this mark deletes nothing. An out action that knows it tests it before {@link #isSourceKept()}, and
+     * where it would have deleted the source (written and verified, or identical proven) calls
+     * {@link #requestSourceDeletion()} instead. Never copied by {@link #withSourceKept()}.
+     */
+    public boolean isSourceDeletionDeferred() {
+        return sourceDeletionDeferred;
+    }
+
+    public void setSourceDeletionDeferred(boolean deferred) {
+        this.sourceDeletionDeferred = deferred;
+    }
+
+    /** Tells the engine the source may now be deleted (see {@link #isSourceDeletionDeferred()}); seen on every copy.
+     * A no-op unless this item is deferred: a secondary output's copy shares the flag and must not request. */
+    public void requestSourceDeletion() {
+        if (sourceDeletionDeferred) {
+            sourceDeletionRequested.set(true);
+        }
+    }
+
+    /** Whether an out action requested the deletion of the source, on this item or on a copy of it. */
+    public boolean isSourceDeletionRequested() {
+        return sourceDeletionRequested.get();
     }
 
     public String getNameDisplay() {

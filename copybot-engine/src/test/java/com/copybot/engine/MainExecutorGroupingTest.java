@@ -543,6 +543,24 @@ class MainExecutorGroupingTest {
     }
 
     @Test
+    void theSourceCleanupWarningsAreToldInTheStateWarnings() {
+        FolderIn in = new FolderIn(dir.toString(), List.of(file("IMG_1.CR3", DAY_1)), false);
+        MainExecutor exec = withResume(in, new CompanionOut(), registry(Map.of("disk:*", 1000)), store());
+        PipelineStepConfig out = new PipelineStepConfig(null, "file.write", null, null, null, null, null,
+                com.google.gson.JsonParser.parseString("{\"outPattern\":\"{name}\"}"));
+        exec.setListingConfig(new PipelineConfig(null, null, null, out, null, null, null, null, null,
+                new ArchivesConfig(true, null, null, null, null), null,
+                new com.copybot.engine.pipeline.SourceCleanupConfig(
+                        new com.copybot.engine.pipeline.SourceCleanupConfig.CopiedAfter(30, null), null)));
+
+        exec.prepare();
+
+        assertEquals(List.of(ResourcesEngine.getString("sourcecleanup.warn.archives"),
+                        ResourcesEngine.getString("write.warn.delete-without-read-back", "size")),
+                exec.getState().getWarnings());
+    }
+
+    @Test
     void aStreamingRunWhoseStepsCannotBeResolvedFailsItsPreparationWithOrWithoutRules() {
         for (GroupingConfig grouping : Arrays.asList(null, rawXmp())) {
             PipelineConfig config = new PipelineConfig(

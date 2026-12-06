@@ -99,6 +99,7 @@ public class PlanController implements PlanOperations.View {
     /** The files to copy whose target already exists (spec conflict-check §5). */
     @FXML private Label conflictLabel;
     @FXML private Label suggestionLabel;
+    @FXML private Label cleanupLabel;
     @FXML private Label archivesLabel;
     @FXML private Hyperlink changeResumeLink;
     @FXML private ComboBox<Filter> filterCombo;
@@ -224,7 +225,7 @@ public class PlanController implements PlanOperations.View {
         sizeColumn.setCellValueFactory(c -> new ReadOnlyObjectWrapper<>(c.getValue()));
         sizeColumn.setCellFactory(column -> textCell(PlanViewModel::sizeText));
         sizeColumn.setComparator(PlanViewModel.SIZE_ORDER);
-        statusColumn.setCellValueFactory(c -> new SimpleStringProperty(PlanViewModel.statusText(c.getValue())));
+        statusColumn.setCellValueFactory(c -> new SimpleStringProperty(model().rowStatus(c.getValue())));
         statusColumn.setCellFactory(column -> new TableCell<>() {
             @Override
             protected void updateItem(String text, boolean empty) {
@@ -1031,6 +1032,9 @@ public class PlanController implements PlanOperations.View {
         Optional<String> suggestions = model.suggestionSummary();
         suggestionLabel.setText(suggestions.map(s -> "⚠ " + s).orElse(""));
         show(suggestionLabel, suggestions.isPresent());
+        Optional<String> cleanup = model.cleanupText();
+        cleanupLabel.setText(cleanup.orElse(""));
+        show(cleanupLabel, cleanup.isPresent());
         Optional<String> archives = model.archivesText();
         archivesLabel.setText(archives.orElse(""));
         show(archivesLabel, archives.isPresent());

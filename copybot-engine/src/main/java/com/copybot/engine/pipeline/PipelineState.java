@@ -1,5 +1,6 @@
 package com.copybot.engine.pipeline;
 
+import com.copybot.engine.cleanup.CleanupCounts;
 import com.copybot.engine.resources.DiskTraffic;
 import com.copybot.engine.resources.ResourceRegistry;
 import com.copybot.engine.resources.ResourceSnapshot;
@@ -30,6 +31,8 @@ public class PipelineState {
     private final AtomicReference<Throwable> failure = new AtomicReference<>();
     private volatile boolean preparationFailed;
     private volatile String runEndStep;
+    private volatile CleanupCounts cleanupCounts = CleanupCounts.NONE;
+    private volatile SourceCleanupConfig sourceCleanup;
 
     // written by listing threads, read by watchers/UI on other threads
     private final AtomicInteger archivesUnfolded = new AtomicInteger();
@@ -181,5 +184,23 @@ public class PipelineState {
     public void addArchiveToDownload(long bytes) {
         archivesToDownload.incrementAndGet();
         bytesToDownload.addAndGet(bytes);
+    }
+
+    /** What the source cleanup deleted, or failed to, at the end of this run (spec delete-source-by-age §8). */
+    public CleanupCounts getCleanupCounts() {
+        return cleanupCounts;
+    }
+
+    public void setCleanupCounts(CleanupCounts cleanupCounts) {
+        this.cleanupCounts = cleanupCounts;
+    }
+
+    /** The sourceCleanup block of the pipeline, null when the cleanup is not active (the views show its counters then). */
+    public SourceCleanupConfig getSourceCleanup() {
+        return sourceCleanup;
+    }
+
+    public void setSourceCleanup(SourceCleanupConfig sourceCleanup) {
+        this.sourceCleanup = sourceCleanup;
     }
 }

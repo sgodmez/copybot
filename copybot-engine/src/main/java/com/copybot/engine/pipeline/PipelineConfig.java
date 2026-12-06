@@ -48,7 +48,12 @@ public record PipelineConfig(
          * The secondary outputs, run in order after the analyses and before the main branch (spec secondary-outputs
          * §2). Absent: none; never null.
          */
-        List<SecondaryOutputConfig> secondaryOutputs
+        List<SecondaryOutputConfig> secondaryOutputs,
+
+        /**
+         * The deletion of the source files once old enough (spec source cleanup §4). Absent: none.
+         */
+        SourceCleanupConfig sourceCleanup
 
         ) {
 
@@ -56,6 +61,16 @@ public record PipelineConfig(
         runEnd = runEnd == null ? List.of() : runEnd.stream().filter(Objects::nonNull).toList();
         secondaryOutputs = secondaryOutputs == null ? List.of()
                 : secondaryOutputs.stream().filter(Objects::nonNull).toList();
+    }
+
+    /** Without source cleanup. */
+    public PipelineConfig(List<PipelineStepConfig> inSteps, List<PipelineStepConfig> analyseSteps,
+                          List<PipelineStepConfig> actionSteps, PipelineStepConfig outStep, ExecutionMode execution,
+                          ResumeConfig resume, ConflictCheck conflictCheck, List<RunEndStepConfig> runEnd,
+                          GroupingConfig grouping, ArchivesConfig archives,
+                          List<SecondaryOutputConfig> secondaryOutputs) {
+        this(inSteps, analyseSteps, actionSteps, outStep, execution, resume, conflictCheck, runEnd, grouping,
+                archives, secondaryOutputs, null);
     }
 
     /** Without secondary outputs. */

@@ -725,8 +725,11 @@ public class EditorController {
         });
         resumeMode.setValue(document.resumeMode().orElse(""));
 
+        CleanupForm cleanup = new CleanupForm(document);
+
         // the destination options only mean something for the destination-based modes
         Runnable sync = () -> {
+            cleanup.sync(); // allAfter needs a resume mode
             boolean destination = destinationBased(document.resumeMode().orElse(null));
             destinationCheck.setDisable(!destination);
             destinationMatch.setDisable(!destination);
@@ -782,7 +785,8 @@ public class EditorController {
                 new VBox(3, new Label(ResourcesEngine.getString("editor.conflict-check")), conflictCheck),
                 new VBox(3, new Label(ResourcesEngine.getString("editor.resume-mode")), resumeMode),
                 new VBox(3, new Label(ResourcesEngine.getString("editor.destination-check")), destinationCheck),
-                new VBox(3, new Label(ResourcesEngine.getString("editor.destination-match")), destinationMatch));
+                new VBox(3, new Label(ResourcesEngine.getString("editor.destination-match")), destinationMatch),
+                cleanup.node());
     }
 
     /** The resume modes that look at the destination: destination, and stateThenDestination without cursor. */
@@ -887,6 +891,13 @@ public class EditorController {
                 PatternHelper helper = samples.helperFor(input,
                         () -> onMissingKey == null ? null : document.configText(step, onMissingKey));
                 return new ConfigForm.Helper(helper.pickerButton(), helper);
+            }
+
+            /** "deleteSource" of the main output: replaced by the deferred cleanup once "copiedAfter" is on. */
+            @Override
+            public String disabledReason(ConfigField field) {
+                return outStep && "deleteSource".equals(field.name()) && document.copiedAfterDays() > 0
+                        ? ResourcesEngine.getString("editor.cleanup.delete-source-replaced") : null;
             }
 
             @Override

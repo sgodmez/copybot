@@ -166,10 +166,11 @@ final class RunEnd {
     /**
      * Runs the actions of this outcome, on the calling thread (each one on a thread of its own). Never throws.
      *
-     * @param report the report of the run, without outputs
+     * @param report the report of the run, its outputs the engine's own (the source cleanup's counters), the first
+     *               ones the actions see
      */
     void run(RunOutcome outcome, RunReport report, Run run) {
-        Map<String, String> outputs = new LinkedHashMap<>();
+        Map<String, String> outputs = new LinkedHashMap<>(report.outputs());
         try {
             for (Entry entry : entries) {
                 if (entry.when().contains(outcome) && !runOne(entry, report, outputs, run)) {

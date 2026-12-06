@@ -53,6 +53,10 @@ final class GroupWriter {
      */
     WriteResult write(WorkItem main, List<Companion> copies, Path target, WriteContext context) throws IOException {
         context.progress().report(new WorkStatus("Copy file " + main.getSourceLocationDisplay(), -1));
+        if (main.isSourceDeletionDeferred()) {
+            // the engine deletes the whole group later: no member takes a delete path, each asks (and is forced to disk)
+            copies.forEach(c -> c.item().setSourceDeletionDeferred(true));
+        }
 
         ConflictResolver.GroupDecision decision = conflicts.resolveGroup(main, copies, target);
         if (decision.isSkip()) {
@@ -108,7 +112,7 @@ final class GroupWriter {
      */
     private void deleteSources(WorkItem main, boolean mainWritten, List<Companion> copies, List<Integer> written,
                                ConflictResolver.GroupDecision decision) {
-        if (main.isSourceKept()) {
+        if (main.isSourceKept() && !main.isSourceDeletionDeferred()) {
             return; // a secondary output: the main output still reads every source of the group
         }
         boolean provenIdentical = decision.identical() && settings.compare() == Compare.FULL_HASH;

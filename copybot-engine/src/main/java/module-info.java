@@ -23,6 +23,7 @@ module com.copybot.engine {
     exports com.copybot.engine.plugin.report to com.copybot.ui;
     exports com.copybot.engine.sample to com.copybot.ui;
     exports com.copybot.engine.listing to com.copybot.ui;
+    exports com.copybot.engine.cleanup to com.copybot.ui; // the run's cleanup counters, shown by the plan view
 
     exports com.copybot.plugin.api;
     exports com.copybot.plugin.api.action;

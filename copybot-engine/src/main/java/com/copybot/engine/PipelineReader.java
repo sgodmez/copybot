@@ -5,6 +5,7 @@ import com.copybot.engine.pipeline.PipelineChecks;
 import com.copybot.engine.pipeline.PipelineConfig;
 import com.copybot.engine.pipeline.PipelineYaml;
 import com.copybot.engine.pipeline.RunEndMigration;
+import com.copybot.engine.pipeline.SourceCleanupConfig;
 import com.copybot.exception.CopybotException;
 import com.copybot.utils.GsonUtil;
 import com.google.gson.JsonArray;
@@ -58,6 +59,8 @@ public final class PipelineReader {
         checkEnumType(resume, "destinationCheck", "resume.destination-check.unknown");
         checkEnumType(resume, "destinationMatch", "resume.destination-match.unknown");
         checkSecondaryOnError(tree);
+        JsonElement copiedAfter = member(member(tree, "sourceCleanup"), "copiedAfter");
+        checkEnumType(copiedAfter, "age", "sourcecleanup.age.unknown");
         if (tree.isJsonObject()) {
             RunEndMigration.migrate(tree.getAsJsonObject());
             MovedActionsMigration.migrate(tree.getAsJsonObject());
@@ -81,13 +84,25 @@ public final class PipelineReader {
         checkEnumName(resume, "destinationMatch",
                 pipelineConfig.resume() == null ? null : pipelineConfig.resume().destinationMatch(),
                 "resume.destination-match.unknown");
+        SourceCleanupConfig cleanup = pipelineConfig.sourceCleanup();
+        checkEnumName(copiedAfter, "age",
+                cleanup == null || cleanup.copiedAfter() == null ? null : cleanup.copiedAfter().age(),
+                "sourcecleanup.age.unknown");
         PipelineChecks.runEndRefusal(pipelineConfig).ifPresent(message -> {
             throw CopybotException.of(message);
         });
         PipelineChecks.secondaryOutputsRefusal(pipelineConfig).ifPresent(message -> {
             throw CopybotException.of(message);
         });
+        PipelineChecks.sourceCleanupRefusal(pipelineConfig).ifPresent(message -> {
+            throw CopybotException.of(message);
+        });
         return pipelineConfig;
+    }
+
+    /** The member of an object, null when absent or when this is not an object. */
+    private static JsonElement member(JsonElement object, String name) {
+        return object != null && object.isJsonObject() ? object.getAsJsonObject().get(name) : null;
     }
 
     /**

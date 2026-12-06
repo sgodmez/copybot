@@ -494,6 +494,7 @@ public final class PipelineDocument {
             } else {
                 block.addProperty("mode", "none");
             }
+            removeCleanup("allAfter"); // the engine refuses it without a copy cursor
         } else {
             if (!RESUME_MODES.contains(mode)) {
                 throw new IllegalArgumentException(mode);
@@ -559,6 +560,135 @@ public final class PipelineDocument {
             return;
         }
         block.addProperty(member, value);
+        modified = true;
+    }
+
+    // ---- sourceCleanup (spec delete-source-by-age §4) ----
+
+    /** What "sourceCleanup.copiedAfter.age" counts from, the default first. */
+    public static final List<String> CLEANUP_AGES = List.of("file", "copy");
+
+    /** "sourceCleanup.copiedAfter.days"; 0 (off) when absent or not a positive integer. */
+    public int copiedAfterDays() {
+        return cleanupDays("copiedAfter");
+    }
+
+    /** "sourceCleanup.copiedAfter.age": file (the default) when absent or unknown. */
+    public String copiedAfterAge() {
+        JsonObject block = cleanupBlock("copiedAfter");
+        JsonElement age = block == null ? null : block.get("age");
+        String name = age != null && age.isJsonPrimitive() ? age.getAsString() : null;
+        return name != null && CLEANUP_AGES.contains(name) ? name : CLEANUP_AGES.getFirst();
+    }
+
+    /** "sourceCleanup.allAfter.days"; 0 (off) when absent or not a positive integer. */
+    public int allAfterDays() {
+        return cleanupDays("allAfter");
+    }
+
+    /** allAfter needs a copy cursor: the engine refuses it when the resume is off. */
+    public boolean allAfterAvailable() {
+        return resumeMode().isPresent();
+    }
+
+    /**
+     * Turns "copiedAfter" on or off. It replaces "deleteSource" of the main output, which is removed. The age is
+     * written only when it is not the default; an emptied "sourceCleanup" block is removed.
+     *
+     * @param days 0 or less: off
+     * @param age  one of {@link #CLEANUP_AGES}
+     */
+    public void setCopiedAfter(int days, String age) {
+        if (age == null || !CLEANUP_AGES.contains(age)) {
+            throw new IllegalArgumentException(age);
+        }
+        if (days <= 0) {
+            removeCleanup("copiedAfter");
+            return;
+        }
+        if (days == copiedAfterDays() && age.equals(copiedAfterAge())) {
+            return;
+        }
+        JsonObject block = cleanupBlockCreate("copiedAfter");
+        block.addProperty("days", days);
+        if (age.equals(CLEANUP_AGES.getFirst())) {
+            block.remove("age");
+        } else {
+            block.addProperty("age", age);
+        }
+        JsonElement out = root.get("outStep");
+        if (out != null && out.isJsonObject()) {
+            JsonElement config = out.getAsJsonObject().get("actionConfig");
+            if (config != null && config.isJsonObject()) {
+                config.getAsJsonObject().remove("deleteSource");
+            }
+        }
+        modified = true;
+    }
+
+    /**
+     * Turns "allAfter" on or off.
+     *
+     * @param days 0 or less: off
+     * @throws IllegalStateException on without resume (writing it would make the pipeline refused)
+     */
+    public void setAllAfter(int days) {
+        if (days < 0) {
+            throw new IllegalArgumentException(Integer.toString(days));
+        }
+        if (days == 0) {
+            removeCleanup("allAfter");
+            return;
+        }
+        if (!allAfterAvailable()) {
+            throw new IllegalStateException("no resume");
+        }
+        if (days == allAfterDays()) {
+            return;
+        }
+        cleanupBlockCreate("allAfter").addProperty("days", days);
+        modified = true;
+    }
+
+    private int cleanupDays(String member) {
+        JsonObject block = cleanupBlock(member);
+        JsonElement days = block == null ? null : block.get("days");
+        if (days == null || !days.isJsonPrimitive() || !days.getAsJsonPrimitive().isNumber()) {
+            return 0;
+        }
+        double value = days.getAsDouble();
+        return value >= 1 && value <= Integer.MAX_VALUE && value == Math.rint(value) ? (int) value : 0;
+    }
+
+    private JsonObject cleanupBlock(String member) {
+        JsonElement cleanup = root.get("sourceCleanup");
+        JsonElement block = cleanup != null && cleanup.isJsonObject() ? cleanup.getAsJsonObject().get(member) : null;
+        return block != null && block.isJsonObject() ? block.getAsJsonObject() : null;
+    }
+
+    private JsonObject cleanupBlockCreate(String member) {
+        JsonElement cleanup = root.get("sourceCleanup");
+        if (cleanup == null || !cleanup.isJsonObject()) {
+            cleanup = new JsonObject();
+            root.add("sourceCleanup", cleanup);
+        }
+        JsonObject parent = cleanup.getAsJsonObject();
+        JsonObject block = cleanupBlock(member);
+        if (block == null) {
+            block = new JsonObject();
+            parent.add(member, block);
+        }
+        return block;
+    }
+
+    private void removeCleanup(String member) {
+        JsonElement cleanup = root.get("sourceCleanup");
+        if (cleanup == null || !cleanup.isJsonObject() || cleanup.getAsJsonObject().remove(member) == null) {
+            return;
+        }
+        if (cleanup.getAsJsonObject().isEmpty()) {
+            root.remove("sourceCleanup");
+        }
         modified = true;
     }
 

@@ -205,7 +205,7 @@ public abstract class RemoteWrite<C extends RemoteWriteSettings> extends Abstrac
     @Override
     public WriteResult write(WorkItem workItem, WriteContext context) {
         Settings current = settings;
-        if (workItem.isSourceKept() && current.deleteSource() && keptWarned.compareAndSet(false, true)) {
+        if (workItem.isSourceKept() && !workItem.isSourceDeletionDeferred() && current.deleteSource() && keptWarned.compareAndSet(false, true)) {
             // an out step has no run warning channel: logged, once per phase and step (as file.write)
             LOGGER.log(System.Logger.Level.WARNING,
                     code() + ": deleteSource is ignored for a secondary output, the source is kept");
@@ -487,6 +487,10 @@ public abstract class RemoteWrite<C extends RemoteWriteSettings> extends Abstrac
      * @throws IllegalStateException the source is not deleted, naming it and the target
      */
     private void deleteSource(WorkItem item, Settings current, String target) {
+        if (item.isSourceDeletionDeferred()) {
+            item.requestSourceDeletion(); // the engine deletes it later; before the guards: copiedAfter is the permission
+            return;
+        }
         if (!current.deleteSource() || item.isDeleted() || item.isSourceKept()) {
             return;
         }

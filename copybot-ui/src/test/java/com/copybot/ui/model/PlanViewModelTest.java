@@ -4,9 +4,12 @@ import com.copybot.engine.ItemDetail;
 import com.copybot.engine.Plan;
 import com.copybot.engine.Projection;
 import com.copybot.engine.TargetProjection;
+import com.copybot.engine.cleanup.CleanupCounts;
 import com.copybot.engine.pipeline.ExecutionMode;
 import com.copybot.engine.pipeline.PipelineState;
 import com.copybot.engine.pipeline.PipelineStatus;
+import com.copybot.engine.pipeline.SourceCleanupConfig;
+import com.copybot.engine.pipeline.WorkItemExecution.CleanupPlanned;
 import com.copybot.engine.pipeline.WorkItemExecution;
 import com.copybot.engine.resume.ItemKey;
 import com.copybot.engine.resume.ResumePoint;
@@ -2048,5 +2051,168 @@ public class PlanViewModelTest {
         model.update(state, List.of());
         assertEquals(Optional.of(ResourcesEngine.getString("plan.archives", 2, 1,
                 FileUtil.toAutoUnitSize(2048, 1, Locale.getDefault()))), model.archivesText());
+    }
+
+    // ---- source cleanup (spec delete-source-by-age section 8) ----
+
+    private static final SourceCleanupConfig COPIED_3 = new SourceCleanupConfig(
+            new SourceCleanupConfig.CopiedAfter(3, null), null);
+    private static final SourceCleanupConfig ALL_9 = new SourceCleanupConfig(null, new SourceCleanupConfig.AllAfter(9));
+
+    @Test
+    public void statusShowsCopiedCleanup() throws IOException {
+        WorkItemExecution a = item("a.jpg", 1);
+        a.markPrepared();
+        a.setCleanupPlanned(CleanupPlanned.COPIED);
+
+        String text = PlanViewModel.statusText(a, COPIED_3);
+
+        assertTrue(text.startsWith(PlanViewModel.statusText(a)), text);
+        assertTrue(text.contains(ResourcesEngine.getString("item.status.cleanup.COPIED", 3)), text);
+        assertTrue(text.contains("3"), text);
+        assertEquals(PlanViewModel.statusText(a), PlanViewModel.statusText(a, null), "no cleanup active: no suffix");
+    }
+
+    @Test
+    public void statusShowsAllCleanup() throws IOException {
+        WorkItemExecution a = item("a.jpg", 1);
+        a.markPrepared();
+        a.setSkipped("already imported");
+        a.setCleanupPlanned(CleanupPlanned.ALL);
+
+        String text = PlanViewModel.statusText(a, ALL_9);
+
+        assertTrue(text.contains(ResourcesEngine.getString("item.status.cleanup.ALL", 9)), text);
+        assertNotEquals(text, PlanViewModel.statusText(a, COPIED_3).replace("3", "9"), "the two settings read differently");
+        assertFalse(text.endsWith(ResourcesEngine.getString("item.status.cleanup.done")), text);
+    }
+
+    @Test
+    public void statusShowsDeletedAfterRun() throws IOException {
+        WorkItemExecution byCleanup = item("a.jpg", 1);
+        byCleanup.setDone();
+        byCleanup.setCleanupPlanned(CleanupPlanned.COPIED);
+        byCleanup.setSourceDeletedByCleanup();
+        WorkItemExecution immediate = item("b.jpg", 1);
+        immediate.setDone();
+        immediate.getWorkItem().setDeleted(true);
+
+        for (WorkItemExecution done : List.of(byCleanup, immediate)) {
+            String text = PlanViewModel.statusText(done, COPIED_3);
+            assertTrue(text.contains(ResourcesEngine.getString("item.status.cleanup.done")), text);
+            assertFalse(text.contains(ResourcesEngine.getString("item.status.cleanup.COPIED", 3)), text);
+        }
+        assertFalse(PlanViewModel.statusText(item("c.jpg", 1), COPIED_3)
+                .contains(ResourcesEngine.getString("item.status.cleanup.done")));
+    }
+
+    @Test
+    public void filterToDeleteKeepsPlannedOnly() throws IOException {
+        WorkItemExecution planned = item("a.jpg", 1);
+        planned.setCleanupPlanned(CleanupPlanned.COPIED);
+        WorkItemExecution other = item("b.jpg", 1);
+        WorkItemExecution old = item("c.jpg", 1);
+        old.setSkipped("already imported");
+        old.setCleanupPlanned(CleanupPlanned.ALL);
+        PlanViewModel model = prepared(false, planned, other, old);
+
+        assertTrue(model.filters().contains(Filter.TO_DELETE));
+        model.setFilter(Filter.TO_DELETE);
+        assertEquals(List.of(planned, old), model.visibleItems());
+        assertTranslated(ResourcesEngine.getString("plan.filter.TO_DELETE"));
+    }
+
+    @Test
+    public void summaryCountsNeverCopied() throws IOException {
+        WorkItemExecution copied = item("a.jpg", 1);
+        copied.setCleanupPlanned(CleanupPlanned.COPIED);
+        WorkItemExecution oldCopied = item("b.jpg", 1);
+        oldCopied.setCleanupPlanned(CleanupPlanned.ALL);
+        WorkItemExecution oldSkipped = item("c.jpg", 1);
+        oldSkipped.setSkipped("already imported");
+        oldSkipped.setCleanupPlanned(CleanupPlanned.ALL);
+        WorkItemExecution kept = item("d.jpg", 1);
+        PlanViewModel model = model(false);
+        model.startPreparing();
+        PipelineState state = state(PipelineStatus.PREPARED, copied, oldCopied, oldSkipped, kept);
+        state.setResumeProposal(proposal(ResumePoint.all(), ResumeSource.NONE));
+        model.update(state, List.of(copied, oldCopied, oldSkipped, kept));
+        assertEquals(Optional.empty(), model.cleanupText(), "no cleanup configured: nothing said");
+
+        state.setSourceCleanup(new SourceCleanupConfig(new SourceCleanupConfig.CopiedAfter(3, null),
+                new SourceCleanupConfig.AllAfter(9)));
+        model.update(state, List.of(copied, oldCopied, oldSkipped, kept));
+
+        assertEquals(Optional.of(ResourcesEngine.getString("plan.cleanup.planned", 3, 1)), model.cleanupText());
+    }
+
+    @Test
+    public void summaryAfterTheRunGivesTheThreeCounters() throws IOException {
+        WorkItemExecution a = item("a.jpg", 1);
+        PlanViewModel model = prepared(false, a);
+        model.startExecuting();
+        PipelineState state = state(PipelineStatus.SUCCESS, a);
+        model.update(state, List.of(a));
+        assertEquals(Phase.FINISHED, model.phase());
+        assertEquals(Optional.empty(), model.cleanupText());
+
+        state.setSourceCleanup(COPIED_3);
+        state.setCleanupCounts(new CleanupCounts(4, 2, 1));
+        model.update(state, List.of(a));
+
+        assertEquals(Optional.of(ResourcesEngine.getString("plan.cleanup.done", 4, 2, 1)), model.cleanupText());
+    }
+    @Test
+    public void aRowWhoseTwinIsInErrorIsNotPlannedForDeletion() throws IOException {
+        WorkItemExecution twin = item("a.jpg", 1); // the same file listed by two inputs
+        twin.setCleanupPlanned(CleanupPlanned.ALL);
+        twin.setSkipped("already imported");
+        WorkItemExecution failed = item("a.jpg", 1);
+        failed.setError(new IllegalStateException("unreadable"));
+        WorkItemExecution old = item("b.jpg", 1);
+        old.setSkipped("already imported");
+        old.setCleanupPlanned(CleanupPlanned.ALL);
+        PlanViewModel model = model(false);
+        model.startPreparing();
+        PipelineState state = state(PipelineStatus.PREPARED, twin, failed, old);
+        state.setResumeProposal(proposal(ResumePoint.all(), ResumeSource.NONE));
+        state.setSourceCleanup(ALL_9);
+        model.update(state, List.of(twin, failed, old));
+
+        model.setFilter(Filter.TO_DELETE);
+        assertEquals(List.of(old), model.visibleItems(), "the engine keeps a source in error by any execution");
+        assertEquals(Optional.of(ResourcesEngine.getString("plan.cleanup.planned", 1, 1)), model.cleanupText());
+        assertFalse(model.rowStatus(twin).contains(ResourcesEngine.getString("item.status.cleanup.ALL", 9)));
+    }
+
+    @Test
+    public void aRowInErrorIsNotPlannedForDeletion() throws IOException {
+        WorkItemExecution failed = item("a.jpg", 1);
+        failed.setCleanupPlanned(CleanupPlanned.ALL);
+        failed.setError(new IllegalStateException("unreadable"));
+        WorkItemExecution old = item("b.jpg", 1);
+        old.setSkipped("already imported");
+        old.setCleanupPlanned(CleanupPlanned.ALL);
+        PlanViewModel model = model(false);
+        model.startPreparing();
+        PipelineState state = state(PipelineStatus.PREPARED, failed, old);
+        state.setResumeProposal(proposal(ResumePoint.all(), ResumeSource.NONE));
+        state.setSourceCleanup(ALL_9);
+        model.update(state, List.of(failed, old));
+
+        model.setFilter(Filter.TO_DELETE);
+        assertEquals(List.of(old), model.visibleItems());
+        assertEquals(Optional.of(ResourcesEngine.getString("plan.cleanup.planned", 1, 1)), model.cleanupText());
+    }
+
+    @Test
+    public void theCleanupTextsHaveASingularForm() {
+        for (String key : List.of("item.status.cleanup.COPIED", "item.status.cleanup.ALL")) {
+            String one = ResourcesEngine.getString(key, 1);
+            assertTrue(one.contains("1"), one);
+            assertNotEquals(ResourcesEngine.getString(key, 2).replace("2", "1"), one, key + " singular for one day");
+        }
+        assertNotEquals(ResourcesEngine.getString("plan.cleanup.done", 2, 2, 2).replace("2", "1"),
+                ResourcesEngine.getString("plan.cleanup.done", 1, 1, 1), "singular counters");
     }
 }

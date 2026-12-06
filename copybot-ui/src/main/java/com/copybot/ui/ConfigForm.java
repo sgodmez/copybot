@@ -60,6 +60,11 @@ final class ConfigForm {
             return value;
         }
 
+        /** Not null: the field is shown greyed out, with this text as tooltip. */
+        default String disabledReason(ConfigField field) {
+            return null;
+        }
+
         /** The JSON of a value that is not edited as text (a list of records). */
         String json(ConfigField field);
 
@@ -153,6 +158,11 @@ final class ConfigForm {
         VBox box = new VBox(3);
         box.getChildren().add(new Label(access.label(field) + (field.required() ? " *" : "")));
         Node control = input(field);
+        String disabledReason = access.disabledReason(field);
+        if (disabledReason != null) {
+            control.setDisable(true);
+            Tooltip.install(box, new Tooltip(disabledReason)); // a disabled control gets no mouse event
+        }
         TextInputControl text = field.hasHint(FieldHint.PATTERN) ? textControl(control) : null;
         Helper helper = text != null ? access.patternHelper(field, text) : null;
         if (helper != null && helper.beside() != null) {

@@ -120,6 +120,40 @@ public final class PipelineChecks {
     private static final Set<String> ROLES = Set.of("copy", "read", "ignore");
     private static final Set<String> LINKS = Set.of("base", "name");
 
+    /**
+     * The reason why the sourceCleanup block cannot be used, empty when it can (or when there is none): a "days"
+     * absent or below 1, "allAfter" without a copy cursor (no resume, or mode none), or "allAfter" with an output
+     * whose fixed root is inside an input root, or contains it (the sorted copies would be deleted at the next run).
+     * An unknown age is refused when the file is read ({@link com.copybot.engine.PipelineReader}).
+     */
+    public static Optional<String> sourceCleanupRefusal(PipelineConfig config) {
+        return SourceCleanupChecks.refusal(config);
+    }
+
+    /**
+     * What to tell the user about a usable sourceCleanup block, empty when there is nothing: archive entries are not
+     * concerned, and "copiedAfter" deletes after a verification lighter than a read back.
+     */
+    public static List<String> sourceCleanupWarnings(PipelineConfig config) {
+        return SourceCleanupChecks.warnings(config);
+    }
+
+    /**
+     * The own out patterns of a run that write inside an input root (or contain it), with "allAfter" only: the same
+     * rule as {@link #sourceCleanupRefusal} for the pipeline's outPatterns, read from the main output.
+     *
+     * @param config   the pipeline, null: none
+     * @param patterns the own out patterns of the run
+     */
+    public static OwnPatternRoots ownPatternRoots(PipelineConfig config, java.util.Collection<String> patterns) {
+        return SourceCleanupChecks.ownPatternRoots(config, patterns);
+    }
+
+    /** Whether the main output deletes the source of each file it copies at once ({@code "deleteSource": true}). */
+    public static boolean outputDeletesSource(PipelineConfig config) {
+        return config != null && SourceCleanupChecks.outputDeletesSource(config);
+    }
+
     /** {@link #groupingRefusal(PipelineConfig, IOutAction, GroupingPresetRegistry)} with the current presets. */
     public static Optional<String> groupingRefusal(PipelineConfig config, IOutAction out) {
         return groupingRefusal(config, out, GroupingPresetRegistry.current());

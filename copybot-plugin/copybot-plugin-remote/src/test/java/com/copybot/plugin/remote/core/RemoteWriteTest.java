@@ -318,6 +318,17 @@ public class RemoteWriteTest {
     }
 
     @Test
+    public void deferredUploadRequestsAndKeepsSource() {
+        WorkItem item = item("a.jpg", "hello").withSourceKept();
+        item.setSourceDeletionDeferred(true);
+        action(", deleteSource: false").write(item, CONTEXT);
+        assertEquals(Optional.of("hello"), server.content("/out/a.jpg"));
+        assertEquals(0, deletions.get());
+        assertTrue(item.isSourceDeletionRequested());
+        assertFalse(item.isDeleted());
+    }
+
+    @Test
     public void aKeptSourceIsNeverDeleted() {
         action(", deleteSource: true").write(item("a.jpg", "hello").withSourceKept(), CONTEXT);
         assertEquals(Optional.of("hello"), server.content("/out/a.jpg"));
