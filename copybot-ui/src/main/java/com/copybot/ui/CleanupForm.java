@@ -15,7 +15,8 @@ import javafx.util.StringConverter;
 
 /**
  * The "Source cleanup" section of the pipeline form (spec delete-source-by-age §8): "copiedAfter" and "allAfter" with
- * their number of days. The first replaces "deleteSource" of the main output, the second needs a copy cursor.
+ * their number of days. The first replaces "deleteSource" of the main output; the second is bounded by the copy
+ * cursor when "only up to the resume point" is ticked (the default with a resume; greyed without, no bound).
  */
 final class CleanupForm {
 
@@ -30,8 +31,13 @@ final class CleanupForm {
     private final CheckBox allAfter = new CheckBox(ResourcesEngine.getString("editor.cleanup.all-after"));
     private final Spinner<Integer> allDays = new Spinner<>(1, MAX_DAYS, DEFAULT_ALL_DAYS);
     private final Label warning = new Label("⚠ " + ResourcesEngine.getString("editor.cleanup.all-after.warning"));
-    private final Tooltip allTip = new Tooltip(ResourcesEngine.getString("editor.cleanup.all-after.no-resume"));
-    private final HBox allRow;
+    private final CheckBox untilResumePoint =
+            new CheckBox(ResourcesEngine.getString("editor.cleanup.until-resume-point"));
+    private final Label unboundedWarning =
+            new Label("⚠ " + ResourcesEngine.getString("editor.cleanup.until-resume-point.off-warning"));
+    private final Tooltip untilTip =
+            new Tooltip(ResourcesEngine.getString("editor.cleanup.until-resume-point.no-resume"));
+    private final HBox untilRow;
     private final VBox node;
     private boolean syncing;
 
@@ -63,8 +69,10 @@ final class CleanupForm {
                 }
             });
         }
-        warning.setWrapText(true);
-        warning.setStyle("-fx-text-fill: #c87f0a;");
+        for (Label label : java.util.List.of(warning, unboundedWarning)) {
+            label.setWrapText(true);
+            label.setStyle("-fx-text-fill: #c87f0a;");
+        }
         copiedAfter.setTooltip(new Tooltip(ResourcesEngine.getString("editor.cleanup.copied-after.tip")));
 
         Runnable copied = () -> {
@@ -84,10 +92,19 @@ final class CleanupForm {
         age.valueProperty().addListener((obs, old, value) -> copied.run());
         allAfter.selectedProperty().addListener((obs, old, on) -> all.run());
         allDays.valueProperty().addListener((obs, old, days) -> all.run());
+        untilResumePoint.selectedProperty().addListener((obs, old, on) -> {
+            if (!syncing) {
+                document.setAllAfterUntilResumePoint(on);
+                sync();
+            }
+        });
 
         HBox copiedRow = row(copiedAfter, copiedDays, new Label(ResourcesEngine.getString("editor.cleanup.copied-after.days")), age);
-        allRow = row(allAfter, allDays, new Label(ResourcesEngine.getString("editor.cleanup.all-after.days")));
-        node = new VBox(6, new Label(ResourcesEngine.getString("editor.cleanup")), copiedRow, allRow, warning);
+        HBox allRow = row(allAfter, allDays, new Label(ResourcesEngine.getString("editor.cleanup.all-after.days")));
+        untilRow = row(untilResumePoint);
+        untilRow.setStyle("-fx-padding: 0 0 0 24;"); // under allAfter, which it bounds
+        node = new VBox(6, new Label(ResourcesEngine.getString("editor.cleanup")), copiedRow, allRow, untilRow,
+                warning, unboundedWarning);
         sync();
     }
 
@@ -112,18 +129,23 @@ final class CleanupForm {
             age.setValue(document.copiedAfterAge());
             age.setDisable(copied == 0);
 
-            boolean available = document.allAfterAvailable();
             int all = document.allAfterDays();
             allAfter.setSelected(all > 0);
-            allAfter.setDisable(!available);
+            // off, the spinner keeps the last days typed: ticking again writes them
             allDays.getValueFactory().setValue(all > 0 ? all : allDays.getValue());
             allDays.setDisable(all == 0);
-            Tooltip.uninstall(allRow, allTip);
-            if (!available) {
-                Tooltip.install(allRow, allTip);
+            boolean resume = document.untilResumePointAvailable();
+            boolean bounded = document.allAfterUntilResumePoint();
+            untilResumePoint.setSelected(bounded);
+            untilResumePoint.setDisable(!resume || all == 0);
+            Tooltip.uninstall(untilRow, untilTip);
+            if (!resume) {
+                Tooltip.install(untilRow, untilTip);
             }
             warning.setVisible(all > 0);
             warning.setManaged(all > 0);
+            unboundedWarning.setVisible(all > 0 && !bounded);
+            unboundedWarning.setManaged(all > 0 && !bounded);
         } finally {
             syncing = false;
         }
@@ -136,6 +158,10 @@ final class CleanupForm {
 
     CheckBox allAfterBox() {
         return allAfter;
+    }
+
+    CheckBox untilResumePointBox() {
+        return untilResumePoint;
     }
 
     Spinner<Integer> copiedDaysSpinner() {

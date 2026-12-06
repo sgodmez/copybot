@@ -122,7 +122,8 @@ public final class PipelineChecks {
 
     /**
      * The reason why the sourceCleanup block cannot be used, empty when it can (or when there is none): a "days"
-     * absent or below 1, "allAfter" without a copy cursor (no resume, or mode none), or "allAfter" with an output
+     * absent or below 1, "allAfter.untilResumePoint: true" without a copy cursor (no resume, or mode none: "allAfter"
+     * alone is accepted there, without bound), or "allAfter" with an output
      * whose fixed root is inside an input root, or contains it (the sorted copies would be deleted at the next run).
      * An unknown age is refused when the file is read ({@link com.copybot.engine.PipelineReader}).
      */

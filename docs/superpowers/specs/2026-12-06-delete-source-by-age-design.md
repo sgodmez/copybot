@@ -81,7 +81,8 @@ Bloc de pipeline (JSON et YAML) :
   - avec `deleteSource: true` sur la sortie principale, le délai s'applique ;
   - sans `deleteSource`, il le remplace (choix : `copiedAfter` vaut permission ; l'éditeur décoche et grise
     `deleteSource` pour éviter l'ambiguïté).
-- `allAfter` exige un curseur de copie : il est refusé au chargement si `resume.mode = none`.
+- `allAfter.untilResumePoint` (évolution du 2026-12-06, §6) : `true` par défaut avec reprise ; sans reprise,
+  `allAfter` est accepté sans borne et `untilResumePoint: true` est refusé.
 - Jours calendaires dans le fuseau du système (choix). Un fichier est assez vieux si sa date est strictement avant le
   début du jour `aujourd'hui − days`.
 
@@ -151,7 +152,20 @@ copié avec succès, donc rien d'inattendu.
   - La borne sert seulement à ne pas toucher à ce que la copie n'a pas encore atteint dans l'ordre des dates. Par
     exemple, une carte jamais importée n'est pas vidée.
   - Le README et l'éditeur le disent.
-- Sont supprimés tous les éléments listés dont la clé est ≤ cette limite et dont la date est assez vieille, sauf :
+- **Évolution (Steven, 2026-12-06, après livraison)** : la borne devient une option,
+  `allAfter.untilResumePoint` (booléen), « seulement jusqu'au point de reprise ».
+  - Défaut : `true` quand le pipeline a une reprise (comportement d'origine, pipelines existants inchangés).
+  - `false` : pas de borne, tout élément listé assez vieux est supprimé, où qu'il soit par rapport au curseur.
+  - Sans reprise (`resume` absent ou `mode = none`), `allAfter` est **accepté**, sans borne. `untilResumePoint: true`
+    y est refusé au chargement (message lisible). Absent, il vaut `false`.
+  - Tous les autres garde-fous restent : passe après les copies du run, ERROR (jumeaux compris), sans date ou
+    `EPOCH`, entrées d'archive, cibles écrites dans le run, motifs propres et sorties écrivant dans une entrée,
+    jamais en aperçu, après un échec de listage ou une annulation.
+  - Plan : la prévision `ALL` suit la même règle (sans borne, tout élément assez vieux). L'éditeur montre l'option
+    (cochée par défaut avec reprise, décochée et grisée sans reprise) et un avertissement quand elle est décochée :
+    « y compris les fichiers que la copie n'a pas encore atteints ».
+- Sont supprimés tous les éléments listés dont la clé est ≤ cette limite (si la borne est active) et dont la date est
+  assez vieille, sauf :
   - les éléments en ERROR dans ce run ;
   - ceux sans clé, ou datés à l'époque zéro (`Instant.EPOCH`) ;
   - les entrées d'archive.
@@ -218,9 +232,11 @@ copié avec succès, donc rien d'inattendu.
   - `ItemOutcome` inchangé.
 - **Éditeur** : une section « Ménage de la source » au niveau du pipeline, avec deux cases et leurs champs :
   - « Supprimer les fichiers copiés après [N] jours, comptés depuis [la date du fichier | la copie] » ;
-  - « Supprimer tout fichier de plus de [N] jours déjà traité par la copie », avec un texte d'avertissement :
+  - « Supprimer tout fichier de plus de [N] jours », avec un texte d'avertissement :
     « y compris les fichiers ignorés ou filtrés, jamais sauvegardés ».
-  - La seconde case est grisée sans reprise. Libellés en/fr/it.
+  - Sous-case « Seulement jusqu'au point de reprise » (évolution §6) : cochée par défaut avec reprise, décochée et
+    grisée sans reprise ; décochée, avertissement « y compris les fichiers que la copie n'a pas encore atteints ».
+    Libellés en/fr/it.
 - **README** : nouvelle section, correction de la clé de reprise.
 
 ## 9. Laissé au constructeur
@@ -244,7 +260,7 @@ Tests attendus :
   - bornée par le curseur de copie ;
   - n'atteint pas les éléments en ERROR ;
   - atteint les ignorés et filtrés.
-- Refus de `allAfter` sans reprise.
+- `allAfter` sans reprise : accepté, sans borne ; `untilResumePoint: true` sans reprise refusé.
 - Plan et aperçu sans aucune suppression.
 - YAML.
 - `ResumeStateStore` inchangé.

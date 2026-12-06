@@ -61,6 +61,8 @@ public final class PipelineReader {
         checkSecondaryOnError(tree);
         JsonElement copiedAfter = member(member(tree, "sourceCleanup"), "copiedAfter");
         checkEnumType(copiedAfter, "age", "sourcecleanup.age.unknown");
+        checkBoolean(member(member(tree, "sourceCleanup"), "allAfter"), "untilResumePoint",
+                "sourcecleanup.until-resume-point.invalid");
         if (tree.isJsonObject()) {
             RunEndMigration.migrate(tree.getAsJsonObject());
             MovedActionsMigration.migrate(tree.getAsJsonObject());
@@ -142,6 +144,21 @@ public final class PipelineReader {
         }
         JsonElement value = object.getAsJsonObject().get(member);
         if (value == null || value.isJsonNull() || value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()) {
+            return;
+        }
+        throw CopybotException.ofResource(resourceKey, value.isJsonPrimitive() ? value.getAsString() : value.toString());
+    }
+
+    /**
+     * Before Gson: a present, non-null member that is not a JSON boolean. Gson would read a string as
+     * {@link Boolean#parseBoolean}, any word but "true" silently false.
+     */
+    private static void checkBoolean(JsonElement object, String member, String resourceKey) {
+        if (object == null || !object.isJsonObject()) {
+            return;
+        }
+        JsonElement value = object.getAsJsonObject().get(member);
+        if (value == null || value.isJsonNull() || value.isJsonPrimitive() && value.getAsJsonPrimitive().isBoolean()) {
             return;
         }
         throw CopybotException.ofResource(resourceKey, value.isJsonPrimitive() ? value.getAsString() : value.toString());

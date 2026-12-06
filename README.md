@@ -509,16 +509,32 @@ proven copies are still noted; lines of files no longer listed are dropped only
 when their folder was listed in this run.
 
 **`allAfter`: every old file, copied or not.** Deletes every listed source older
-than N days (by its modification date), up to the copy cursor, *even if it was
-never copied*: ignored or filtered files, late arrivals. Think of it as "what
-the copy has gone past, older than N days, goes". It needs a resume mode (it is
-refused with `none`, or when an output folder is inside an input folder).
-Never deleted: a file in error in this run, a file with no date or dated 1970
-(`EPOCH`, "no date"), an archive entry, a target written in this run, and
-anything after the cursor. The cursor is the value written at the end of the
-run. It can jump forward when the destination probe finds a later point, or
-after a later `--from-date` / `--from-file`; this is deliberate: whoever moves
-the starting point accepts that what lies before it is old and handled.
+than N days (by its modification date), *even if it was never copied*: ignored
+or filtered files, late arrivals. It always runs after the copies of the run, so
+an old file copied in this run is copied first, then deleted. It is refused when
+an output folder is inside an input folder. Never deleted: a file in error in
+this run, a file with no date or dated 1970 (`EPOCH`, "no date"), an archive
+entry, a target written in this run.
+
+`allAfter.untilResumePoint` (*Only up to the resume point* in the editor) bounds
+it by the copy cursor:
+
+```json
+"allAfter": { "days": 365, "untilResumePoint": false }
+```
+
+- With a resume mode it is `true` by default: only what the copy has gone past
+  goes, nothing after the cursor. Think of it as "what the copy has gone past,
+  older than N days, goes". The cursor is the value written at the end of the
+  run. It can jump forward when the destination probe finds a later point, or
+  after a later `--from-date` / `--from-file`; this is deliberate: whoever moves
+  the starting point accepts that what lies before it is old and handled.
+- `false`, or without resume (no `resume` block, or mode `none`, where `true` is
+  refused): no bound, every listed file older than N days goes, wherever it is
+  from the cursor. **The risk:** a card that was never imported, plugged in for
+  the first time, gets its old files copied by this run and then deleted, and
+  so do files the copy has not reached yet (skipped by a later manual point).
+  The editor says so when the box is unticked.
 
 Warnings are shown at load for archives that are unfolded, and for `copiedAfter`
 with a verification other than `readBack`.

@@ -156,30 +156,74 @@ public class EditorCleanupFxTest {
         return null;
     }
 
+    private static boolean shown(Editor editor, String key) {
+        String text = ResourcesEngine.getString(key);
+        return editor.form().stream().filter(Label.class::isInstance).map(Label.class::cast)
+                .anyMatch(label -> label.getText().contains(text) && label.isVisible());
+    }
+
     @Test
-    public void allAfterIsGreyedWithoutResumeAndFollowsIt() throws Exception {
+    public void untilResumePointIsGreyedWithoutResumeAndFollowsIt() throws Exception {
         assumeTrue(TOOLKIT.get(), "no JavaFX toolkit (no display)");
         onFx(() -> {
             Editor editor = Editor.of(PipelineDocument.parse(String.format(PIPELINE, "")));
             List<CheckBox> checks = editor.checks();
-            assertEquals(2, checks.size());
+            assertEquals(3, checks.size());
             CheckBox copied = checks.get(0);
             CheckBox all = checks.get(1);
+            CheckBox until = checks.get(2);
             assertEquals(ResourcesEngine.getString("editor.cleanup.all-after"), all.getText());
-            assertTrue(all.isDisable(), "no resume mode: no copy cursor");
+            assertEquals(ResourcesEngine.getString("editor.cleanup.until-resume-point"), until.getText());
+            assertFalse(all.isDisable(), "allAfter is accepted without resume");
             assertFalse(copied.isDisable());
+            assertTrue(until.isDisable(), "no resume mode: no copy cursor");
+            assertFalse(until.isSelected());
+
+            all.setSelected(true);
+            assertEquals(365, editor.document().allAfterDays());
+            assertTrue(until.isDisable());
+            assertFalse(until.isSelected(), "unticked and greyed without resume");
+            assertTrue(shown(editor, "editor.cleanup.all-after.warning"));
+            assertTrue(shown(editor, "editor.cleanup.until-resume-point.off-warning"), "no bound: the warning");
 
             editor.document().setResumeMode("state");
             editor.select(EditorNode.section(StepAddress.MAIN, Section.OUT));
             editor.select(new EditorNode(EditorController.Kind.PIPELINE, StepAddress.MAIN, null, -1));
             all = editor.checks().get(1);
-            assertFalse(all.isDisable());
-            all.setSelected(true);
-            assertEquals(365, editor.document().allAfterDays());
-            assertTrue(editor.form().stream().filter(Label.class::isInstance).map(n -> ((Label) n).getText())
-                    .anyMatch(t -> t.contains(ResourcesEngine.getString("editor.cleanup.all-after.warning"))));
+            until = editor.checks().get(2);
+            assertTrue(all.isSelected());
+            assertFalse(until.isDisable());
+            assertTrue(until.isSelected(), "ticked by default with a resume");
+            assertFalse(shown(editor, "editor.cleanup.until-resume-point.off-warning"));
+
+            until.setSelected(false);
+            assertFalse(editor.document().allAfterUntilResumePoint());
+            assertTrue(editor.document().toJson().contains("untilResumePoint"));
+            assertTrue(shown(editor, "editor.cleanup.until-resume-point.off-warning"), "unticked: the warning");
+            until.setSelected(true);
+            assertFalse(editor.document().toJson().contains("untilResumePoint"));
+
             all.setSelected(false);
             assertEquals(0, editor.document().allAfterDays());
+            assertTrue(until.isDisable(), "allAfter off: nothing to bound");
+            return null;
+        });
+    }
+
+    @Test
+    public void allAfterRemembersTheDaysWhenTickedAgain() throws Exception {
+        assumeTrue(TOOLKIT.get(), "no JavaFX toolkit (no display)");
+        onFx(() -> {
+            Editor editor = Editor.of(PipelineDocument.parse(String.format(PIPELINE,
+                    ", \"sourceCleanup\": { \"allAfter\": { \"days\": 90 } }")));
+            CheckBox all = editor.checks().get(1);
+            assertTrue(all.isSelected());
+
+            all.setSelected(false);
+            assertEquals(0, editor.document().allAfterDays());
+            all.setSelected(true);
+
+            assertEquals(90, editor.document().allAfterDays(), "the last days typed");
             return null;
         });
     }

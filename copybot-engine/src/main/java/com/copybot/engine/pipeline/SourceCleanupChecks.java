@@ -44,8 +44,9 @@ final class SourceCleanupChecks {
             return Optional.of(ResourcesEngine.getString("sourcecleanup.days.invalid", "allAfter",
                     String.valueOf(cleanup.allAfter().days())));
         }
-        if (config.resumeMode() == ResumeMode.NONE) {
-            return Optional.of(ResourcesEngine.getString("sourcecleanup.all-after.no-resume"));
+        if (Boolean.TRUE.equals(cleanup.allAfter().untilResumePoint()) && config.resumeMode() == ResumeMode.NONE) {
+            // no copy cursor to stop at; without the option, "allAfter" is accepted without bound
+            return Optional.of(ResourcesEngine.getString("sourcecleanup.all-after.until-resume-point.no-resume"));
         }
         return outputInsideInput(config);
     }

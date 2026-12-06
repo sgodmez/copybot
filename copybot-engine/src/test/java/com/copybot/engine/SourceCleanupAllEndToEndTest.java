@@ -601,6 +601,213 @@ public class SourceCleanupAllEndToEndTest {
         assertNull(exec.getState().getSourceCleanup(), "nothing configured: no counters shown");
     }
 
+    // ---- allAfter.untilResumePoint (spec delete-source-by-age §6, évolution) ----
+
+    private static final String UNBOUNDED = "{ \"allAfter\": { \"days\": 30, \"untilResumePoint\": false } }";
+
+    /**
+     * a 50 days (the cursor), b 45 (after the cursor, not selected by the later manual point), c 40 (selected, fails:
+     * the cursor does not move), d 35 (selected, copied), e 2 (selected, copied, recent).
+     */
+    private MainExecutor runPastTheCursor(String cleanup, Path[] files) throws IOException {
+        files[0] = photo("IMG_01.JPG", 50);
+        files[1] = photo("IMG_02.JPG", 45);
+        files[2] = photo("IMG_03.JPG", 40);
+        files[3] = photo("IMG_04.JPG", 35);
+        files[4] = photo("IMG_05.JPG", 2);
+        Path pipeline = pipeline(cleanup, ERROR_IF_DIFFERENT);
+        ItemKey cursor = key(files[0]);
+        store().writeCursor(cursor);
+        differentAtTheDestination("IMG_03.JPG");
+        MainExecutor exec = executor(pipeline);
+        exec.chooseResumePoint(ResumePoint.from(key(files[2])));
+        exec.run();
+        assertEquals(PipelineStatus.ERROR, exec.getState().getStatus());
+        assertEquals(ItemStatus.ERROR, item(exec, "IMG_03.JPG").getStatus());
+        assertTrue(item(exec, "IMG_02.JPG").isSkippedByResumePoint(), "before the manual point");
+        assertEquals(ItemStatus.DONE, item(exec, "IMG_04.JPG").getStatus());
+        assertEquals(Optional.of(cursor), store().readCursor(), "the cursor did not move");
+        return exec;
+    }
+
+    @Test
+    public void unboundedDeletesOldFilesPastTheCursor() throws IOException {
+        Path[] f = new Path[5];
+
+        MainExecutor exec = runPastTheCursor(UNBOUNDED, f);
+
+        assertFalse(Files.exists(f[0]), "behind the cursor");
+        assertFalse(Files.exists(f[1]), "past the cursor, never copied, old: deleted without the bound");
+        assertTrue(Files.exists(f[2]), "in error: never deleted");
+        assertFalse(Files.exists(f[3]), "copied in this run, then deleted: old enough");
+        assertTrue(Files.exists(nas.resolve("IMG_04.JPG")), "its copy stays");
+        assertTrue(Files.exists(f[4]), "recent: kept");
+        assertTrue(Files.exists(nas.resolve("IMG_05.JPG")));
+        assertEquals(new CleanupCounts(0, 3, 0), exec.getState().getCleanupCounts());
+    }
+
+    @Test
+    public void boundedStillStopsAtTheCursor() throws IOException {
+        for (String cleanup : List.of("{ \"allAfter\": { \"days\": 30, \"untilResumePoint\": true } }",
+                "{ \"allAfter\": { \"days\": 30 } }")) {
+            Path[] f = new Path[5];
+
+            MainExecutor exec = runPastTheCursor(cleanup, f);
+
+            assertFalse(Files.exists(f[0]), cleanup + ": behind the cursor");
+            for (int i = 1; i < 5; i++) {
+                assertTrue(Files.exists(f[i]), cleanup + ": past the cursor, kept: " + f[i]);
+            }
+            assertEquals(new CleanupCounts(0, 1, 0), exec.getState().getCleanupCounts(), cleanup);
+            // the next round starts again from the same card
+            for (Path file : f) {
+                Files.deleteIfExists(file);
+            }
+            deleteTree(nas);
+            Files.deleteIfExists(store().getPath());
+        }
+    }
+
+    private static void deleteTree(Path root) throws IOException {
+        if (!Files.exists(root)) {
+            return;
+        }
+        try (var paths = Files.walk(root)) {
+            for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) {
+                Files.delete(path);
+            }
+        }
+    }
+
+    /** file.read card -> file.write nas, without any resume block. */
+    private Path pipelineWithoutResume(String cleanup, String top) throws IOException {
+        return Files.writeString(tempDir.resolve("sd.json"), """
+                {
+                  "inSteps": [ { "action": "file.read", "actionConfig": { "path": "%s" } } ],
+                  "outStep": { "action": "file.write", "actionConfig": { "outPattern": "%s/{name}"%s } },%s
+                  "sourceCleanup": %s
+                }
+                """.formatted(json(card), json(nas), ERROR_IF_DIFFERENT, top, cleanup));
+    }
+
+    @Test
+    public void allAfterWithoutResumeDeletesOldFilesAfterCopying() throws IOException {
+        for (String top : List.of("", " \"execution\": \"streaming\",")) {
+            Path old = photo("IMG_01.JPG", 50);
+            Path failing = photo("IMG_02.JPG", 45);
+            Path recent = photo("IMG_03.JPG", 2);
+            differentAtTheDestination("IMG_02.JPG");
+            Path pipeline = pipelineWithoutResume("{ \"allAfter\": { \"days\": 30 } }", top);
+            MainExecutor exec = executor(pipeline);
+            assertTrue(PipelineReader.read(pipeline).resumeMode() == ResumeMode.NONE);
+
+            if (top.isEmpty()) {
+                exec.run();
+            } else {
+                exec.stream();
+            }
+
+            assertEquals(PipelineStatus.ERROR, exec.getState().getStatus(), top);
+            assertTrue(Files.exists(nas.resolve("IMG_01.JPG")), top + ": copied first");
+            assertFalse(Files.exists(old), top + ": copied in this run, then deleted: old enough");
+            assertTrue(Files.exists(failing), top + ": in error: never deleted");
+            assertTrue(Files.exists(recent), top + ": recent: kept");
+            assertTrue(Files.exists(nas.resolve("IMG_03.JPG")));
+            assertEquals(new CleanupCounts(0, 1, 0), exec.getState().getCleanupCounts(), top);
+            assertEquals(Optional.empty(), store().readCursor(), top + ": no cursor written");
+            for (Path file : List.of(failing, recent)) {
+                Files.delete(file);
+            }
+            deleteTree(nas);
+        }
+    }
+
+    @Test
+    public void unboundedKeepsErrorsEpochArchivesAndWrittenTargets() throws IOException {
+        Path zip = card.resolve("photos.zip");
+        FileTime old = FileTime.from(Instant.now().minus(100, ChronoUnit.DAYS));
+        try (java.util.zip.ZipOutputStream out = new java.util.zip.ZipOutputStream(Files.newOutputStream(zip))) {
+            java.util.zip.ZipEntry entry = new java.util.zip.ZipEntry("photos/IMG_1.JPG");
+            entry.setLastModifiedTime(old);
+            out.putNextEntry(entry);
+            out.write("IMG_1.JPG".getBytes(StandardCharsets.UTF_8));
+            out.closeEntry();
+        }
+        Files.setLastModifiedTime(zip, old);
+        Path undated = Files.writeString(card.resolve("IMG_00.JPG"), "IMG_00.JPG");
+        Files.setLastModifiedTime(undated, FileTime.from(Instant.EPOCH));
+        Path failing = photo("IMG_02.JPG", 45);
+        Path deleted = photo("IMG_03.JPG", 40);
+        differentAtTheDestination("IMG_02.JPG");
+
+        MainExecutor exec = run(pipeline("{ \"allAfter\": { \"days\": 30, \"untilResumePoint\": false } }",
+                ERROR_IF_DIFFERENT, " \"archives\": { \"unfold\": true },"));
+
+        assertEquals(PipelineStatus.ERROR, exec.getState().getStatus());
+        assertTrue(Files.exists(nas.resolve("IMG_1.JPG")), "the entry is copied");
+        assertTrue(Files.exists(zip), "archive entries: never cleaned, the archive stays");
+        assertTrue(Files.exists(undated), "dated at the epoch: never deleted");
+        assertTrue(Files.exists(failing), "in error: never deleted");
+        assertFalse(Files.exists(deleted));
+        assertEquals(new CleanupCounts(0, 1, 0), exec.getState().getCleanupCounts());
+
+        Path inPlace = photo("IMG_09.JPG", 50);
+        MainExecutor written = new MainExecutor(
+                List.of(new PipelineStep<>(null, new FileIn(inPlace), ControlFakes.emptyConfig())),
+                List.of(new PipelineStep<>(null, new ControlFakes.NoopAnalyze(), ControlFakes.emptyConfig()),
+                        new PipelineStep<>(null, new FakeOut((item, context) -> WriteResult.written(inPlace)),
+                                ControlFakes.emptyConfig())),
+                1, false, null, ControlFakes.registry(Map.of("disk:*", 1000)), null);
+        written.setSourceCleanup(new SourceCleanupConfig(null, new SourceCleanupConfig.AllAfter(30, false)), null);
+
+        written.run();
+
+        assertEquals(PipelineStatus.SUCCESS, written.getState().getStatus(), failure(written));
+        assertTrue(Files.exists(inPlace), "written in place by this run: the only copy");
+        assertEquals(new CleanupCounts(0, 0, 0), written.getState().getCleanupCounts());
+    }
+
+    @Test
+    public void unboundedPlanForecastMarksAll() throws IOException {
+        Path a = photo("IMG_01.JPG", 50);
+        Path b = photo("IMG_02.JPG", 45); // its analysis fails: a bounded forecast stops before it
+        Path c = photo("IMG_03.JPG", 40);
+        Path d = photo("IMG_04.JPG", 2);
+        ResumeStateStore store = ResumeStateStore.forPipeline(tempDir.resolve("fake.json"));
+        store.writeCursor(key(a));
+        MainExecutor exec = new MainExecutor(
+                List.of(new PipelineStep<>(null, new FileIn(a, b, c, d), ControlFakes.emptyConfig())),
+                List.of(new PipelineStep<>(null, new FailingAnalyze("IMG_02.JPG"), ControlFakes.emptyConfig()),
+                        new PipelineStep<>(null, new FakeOut((item, context) -> WriteResult.written(null)),
+                                ControlFakes.emptyConfig())),
+                1, false, null, ControlFakes.registry(Map.of("disk:*", 1000)),
+                new ResumeContext(ResumeMode.STATE, store));
+        exec.setSourceCleanup(new SourceCleanupConfig(null, new SourceCleanupConfig.AllAfter(30, false)), null);
+
+        exec.prepare();
+
+        assertEquals(PipelineStatus.PREPARED, exec.getState().getStatus(), failure(exec));
+        assertEquals(ItemStatus.ERROR, item(exec, "IMG_02.JPG").getStatus());
+        Map<String, WorkItemExecution.CleanupPlanned> forecast = planned(exec);
+        assertEquals(Map.of("IMG_01.JPG", WorkItemExecution.CleanupPlanned.ALL,
+                "IMG_02.JPG", WorkItemExecution.CleanupPlanned.NONE,
+                "IMG_03.JPG", WorkItemExecution.CleanupPlanned.ALL,
+                "IMG_04.JPG", WorkItemExecution.CleanupPlanned.NONE), forecast, "past the cursor too");
+        for (Path file : List.of(a, b, c, d)) {
+            assertTrue(Files.exists(file), "a plan deletes nothing");
+        }
+
+        exec.execute(null);
+
+        Map<String, Boolean> deleted = new HashMap<>();
+        for (Path file : List.of(a, b, c, d)) {
+            deleted.put(file.getFileName().toString(), !Files.exists(file));
+        }
+        Map<String, Boolean> expected = new HashMap<>();
+        forecast.forEach((name, plan) -> expected.put(name, plan == WorkItemExecution.CleanupPlanned.ALL));
+        assertEquals(expected, deleted, "the copy deletes exactly what the plan showed");
+    }
+
     private static Map<String, WorkItemExecution.CleanupPlanned> plannedOf(List<WorkItemExecution> items) {
         Map<String, WorkItemExecution.CleanupPlanned> planned = new HashMap<>();
         items.forEach(e -> planned.put(e.getListedItem().getNameDisplay(), e.getCleanupPlanned()));

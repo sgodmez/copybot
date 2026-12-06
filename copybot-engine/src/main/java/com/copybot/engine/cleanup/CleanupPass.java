@@ -65,6 +65,8 @@ public final class CleanupPass {
     private Supplier<OwnPatternRoots> ownRoots = () -> OwnPatternRoots.NONE;
     /** The main output deletes the source of each file it copies at once (deleteSource, without copiedAfter). */
     private boolean outputDeletesAtOnce;
+    /** "allAfter" only up to the copy cursor (allAfter.untilResumePoint, effective); false: every listed item. */
+    private boolean untilResumePoint = true;
 
     CleanupPass(SourceCleanupConfig config, Path pendingFile, LocalDate today, ZoneId zone) {
         this.config = config;
@@ -101,6 +103,28 @@ public final class CleanupPass {
         this.ownRoots = ownRoots;
         this.outputDeletesAtOnce = outputDeletesSource && config.copiedAfter() == null;
         return this;
+    }
+
+    /**
+     * Whether the copy cursor bounds "allAfter": the effective {@code allAfter.untilResumePoint} for the pipeline's
+     * resume (spec delete-source-by-age §6). True (the default): only the items the cursor has passed, nothing
+     * without a cursor. False: every listed item old enough, wherever it is from the cursor (the limit is ignored).
+     *
+     * @return this pass
+     */
+    public CleanupPass untilResumePoint(boolean bounded) {
+        this.untilResumePoint = bounded;
+        return this;
+    }
+
+    /** Whether "allAfter" runs with this limit: on, and unbounded or with a cursor. */
+    private boolean allRuns(Optional<ItemKey> limit) {
+        return config.allAfter() != null && (!untilResumePoint || limit.isPresent());
+    }
+
+    /** The key the items of "allAfter" must not pass: the limit, empty without bound. */
+    private Optional<ItemKey> bound(Optional<ItemKey> limit) {
+        return untilResumePoint ? limit : Optional.empty();
     }
 
     /**
@@ -246,7 +270,8 @@ public final class CleanupPass {
      *   <li>each listed item with an old enough line of the pending list that matches it is planned
      *       {@link WorkItemExecution.CleanupPlanned#COPIED};</li>
      *   <li>then, with "allAfter", each other listed item that pass would delete were the cursor at {@code limit} is
-     *       planned {@link WorkItemExecution.CleanupPlanned#ALL}.</li>
+     *       planned {@link WorkItemExecution.CleanupPlanned#ALL} (without {@link #untilResumePoint}: whatever the
+     *       limit).</li>
      * </ul>
      *
      * @param limit the copy cursor forecast as if the whole plan succeeded; empty without any cursor
@@ -271,14 +296,14 @@ public final class CleanupPass {
     }
 
     private void planAll(Collection<WorkItemExecution> all, Optional<ItemKey> limit) {
-        if (config.allAfter() == null || limit.isEmpty()) {
+        if (!allRuns(limit)) {
             return;
         }
         OwnPatternRoots roots = ownRoots.get();
         Set<String> failed = failedLocations(all, roots);
         for (WorkItemExecution exec : all) {
             if (exec.isFork() || exec.getCleanupPlanned() != WorkItemExecution.CleanupPlanned.NONE
-                    || !passed(exec, limit.get(), failed)
+                    || !passed(exec, bound(limit), failed)
                     || outputDeletesAtOnce && Plan.Counts.isSelected(exec.getStatus())) {
                 continue; // a file the output copies with deleteSource: deleted at once, by its output
             }
@@ -352,12 +377,14 @@ public final class CleanupPass {
      * fork, {@link #failedLocations}), its line kept; a source that is also the target of a write of this
      * run, an entry of an archive, a local file changed since its listing.
      * <p>
-     * Then "allAfter" ({@link #runAll}), on the same listed items: every one the copy cursor has passed and old enough.
+     * Then "allAfter" ({@link #runAll}), on the same listed items: every one the copy cursor has passed (any, without
+     * {@link #untilResumePoint}) and old enough.
      *
      * @param all            every execution of the run
      * @param writtenTargets where this run wrote (main and secondary outputs)
      * @param limit          the copy cursor after this run: the value the run end writes (computed once by the
-     *                       caller), else the one read from the state file; empty without any: no "allAfter"
+     *                       caller), else the one read from the state file; empty without any: no "allAfter";
+     *                       ignored without {@link #untilResumePoint}
      * @param stopped        a cancel of the run: checked between two items
      * @param warn           a warning of the run
      * @throws InterruptedException the run is cancelled, or its thread interrupted: what is deleted stays deleted, the
@@ -371,8 +398,8 @@ public final class CleanupPass {
         OwnPatternRoots roots = ownRoots.get();
         Set<String> failed = failedLocations(all, roots);
         runCopied(listed, failed, written, deleted, stopped, warn);
-        if (config.allAfter() != null && limit.isPresent()) {
-            runAll(all, listed, limit.get(), failed, roots, written, deleted, stopped, warn);
+        if (allRuns(limit)) {
+            runAll(all, listed, bound(limit), failed, roots, written, deleted, stopped, warn);
         }
     }
 
@@ -411,7 +438,8 @@ public final class CleanupPass {
     }
 
     /**
-     * "allAfter" (spec delete-source-by-age §6): each listed item whose key is at most {@code limit}, with its
+     * "allAfter" (spec delete-source-by-age §6): each listed item whose key is at most {@code bound} (any key
+     * without bound), with its
      * companions (ignored, filtered, skipped by the resume point: all of them), whose date is older than N days.
      * Never: an item in error in this run (or with a failed fork), an item with an own pattern written inside an
      * input, a source under the root of such a pattern (possibly its copy), an item without key, a source without date
@@ -419,13 +447,13 @@ public final class CleanupPass {
      * this pass), the target of a write of this run, a local file changed since its listing. A deleted source loses
      * its line in the pending list.
      */
-    private void runAll(Collection<WorkItemExecution> all, List<WorkItemExecution> listed, ItemKey limit,
+    private void runAll(Collection<WorkItemExecution> all, List<WorkItemExecution> listed, Optional<ItemKey> bound,
                         Set<String> failed, OwnPatternRoots roots, WrittenTargets written, Set<String> deleted,
                         BooleanSupplier stopped, Consumer<String> warn) throws InterruptedException {
         deleted.addAll(deletedByOutputs(all));
         for (WorkItemExecution exec : listed) {
             checkStopped(stopped);
-            if (!passed(exec, limit, failed)) {
+            if (!passed(exec, bound, failed)) {
                 continue;
             }
             WorkItem source = exec.getListedItem();
@@ -447,15 +475,16 @@ public final class CleanupPass {
     }
 
     /**
-     * Whether the copy cursor at {@code limit} passed this listed item, its source not in error in this run (by any
-     * execution of it: two inputs may list the same file).
+     * Whether the copy cursor at {@code bound} passed this listed item (without bound: any item with a key), its
+     * source not in error in this run (by any execution of it: two inputs may list the same file). An item without
+     * key has no date: never.
      */
-    private static boolean passed(WorkItemExecution exec, ItemKey limit, Set<String> failed) {
+    private static boolean passed(WorkItemExecution exec, Optional<ItemKey> bound, Set<String> failed) {
         if (failed.contains(CleanupRules.location(exec.getListedItem()))) {
             return false;
         }
         Optional<ItemKey> key = key(exec);
-        return key.isPresent() && key.get().compareTo(limit) <= 0;
+        return key.isPresent() && (bound.isEmpty() || key.get().compareTo(bound.get()) <= 0);
     }
 
     /**

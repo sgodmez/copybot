@@ -426,16 +426,66 @@ public class PipelineDocumentTest {
     }
 
     @Test
-    public void allAfterDisabledWithoutResume() {
+    public void allAfterAvailableWithoutResume() {
         PipelineDocument document = PipelineDocument.parse("{\"outStep\":{\"action\":\"file.write\"}}");
-        assertFalse(document.allAfterAvailable());
-        assertThrows(IllegalStateException.class, () -> document.setAllAfter(10));
-        document.setResumeMode("state");
-        assertTrue(document.allAfterAvailable());
+        assertFalse(document.untilResumePointAvailable());
         document.setAllAfter(10);
-        document.setResumeMode(null); // the engine refuses allAfter without resume: it goes with it
-        assertEquals(0, document.allAfterDays());
-        assertFalse(tree(document.toJson()).has("sourceCleanup"));
+        assertEquals(10, document.allAfterDays());
+        assertFalse(document.allAfterUntilResumePoint(), "without resume: no bound");
+        assertEquals(tree("{\"allAfter\":{\"days\":10}}"), tree(document.toJson()).getAsJsonObject("sourceCleanup"));
+        assertThrows(IllegalStateException.class, () -> document.setAllAfterUntilResumePoint(true),
+                "true is refused by the engine without resume");
+    }
+
+    @Test
+    public void untilResumePointWrittenOnlyWhenUnticked() {
+        PipelineDocument document = PipelineDocument.parse("{\"outStep\":{\"action\":\"file.write\"},"
+                + "\"resume\":{\"mode\":\"state\"}}");
+        assertTrue(document.untilResumePointAvailable());
+        document.setAllAfter(10);
+        assertTrue(document.allAfterUntilResumePoint(), "the default with a resume");
+        assertEquals(tree("{\"days\":10}"), allAfterBlock(document), "the default is not written");
+
+        document.setAllAfterUntilResumePoint(false);
+        assertFalse(document.allAfterUntilResumePoint());
+        assertEquals(tree("{\"days\":10,\"untilResumePoint\":false}"), allAfterBlock(document));
+        assertFalse(PipelineDocument.parse(document.toJson()).allAfterUntilResumePoint(), "read back");
+        document.setAllAfter(20); // the days change, the option stays
+        assertEquals(tree("{\"days\":20,\"untilResumePoint\":false}"), allAfterBlock(document));
+
+        document.setAllAfterUntilResumePoint(true);
+        assertTrue(document.allAfterUntilResumePoint());
+        assertEquals(tree("{\"days\":20}"), allAfterBlock(document), "true is never written");
+
+        PipelineDocument explicit = PipelineDocument.parse("{\"resume\":{},\"sourceCleanup\":{\"allAfter\":"
+                + "{\"days\":5,\"untilResumePoint\":true}}}");
+        assertTrue(explicit.allAfterUntilResumePoint());
+        PipelineDocument off = PipelineDocument.parse("{\"resume\":{}}");
+        assertThrows(IllegalStateException.class, () -> off.setAllAfterUntilResumePoint(false), "allAfter off");
+        assertFalse(off.isModified());
+    }
+
+    @Test
+    public void resumeNoneKeepsAllAfterAndDropsUntilResumePoint() {
+        PipelineDocument document = PipelineDocument.parse("{\"outStep\":{\"action\":\"file.write\"},"
+                + "\"resume\":{\"mode\":\"state\"}}");
+        document.setAllAfter(10);
+        document.setAllAfterUntilResumePoint(false);
+
+        document.setResumeMode(null);
+
+        assertEquals(10, document.allAfterDays(), "allAfter stays: accepted without resume");
+        assertEquals(tree("{\"days\":10}"), allAfterBlock(document), "untilResumePoint goes");
+        assertFalse(document.allAfterUntilResumePoint());
+
+        PipelineDocument ticked = PipelineDocument.parse("{\"resume\":{\"mode\":\"state\"},\"sourceCleanup\":"
+                + "{\"allAfter\":{\"days\":3,\"untilResumePoint\":true}}}");
+        ticked.setResumeMode("none");
+        assertEquals(tree("{\"days\":3}"), allAfterBlock(ticked), "a true would be refused without resume");
+    }
+
+    private static JsonObject allAfterBlock(PipelineDocument document) {
+        return tree(document.toJson()).getAsJsonObject("sourceCleanup").getAsJsonObject("allAfter");
     }
 
     private static PipelineDocument withFileRead(String actionConfig, String... rules) {

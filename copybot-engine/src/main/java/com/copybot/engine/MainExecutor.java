@@ -1289,8 +1289,9 @@ public class MainExecutor implements Runnable {
      */
     private void replanCleanup(ResumePoint point, ResumeSource source) {
         CleanupPass pass = cleanup;
-        if (pass != null && resumes()) {
-            pass.replanAll(state.getWorkItems(), resolver.plannedCursor(orderedItems, point, source));
+        if (pass != null) { // without resume, only an unbounded "allAfter" plans (the statuses changed)
+            pass.replanAll(state.getWorkItems(),
+                    resumes() ? resolver.plannedCursor(orderedItems, point, source) : Optional.empty());
         }
     }
 
@@ -1601,7 +1602,9 @@ public class MainExecutor implements Runnable {
         Supplier<OwnPatternRoots> roots = () -> PipelineChecks.ownPatternRoots(config, List.copyOf(ownPatterns.values()));
         List<String> warnings = roots.get().warnings().stream().filter(w -> !state.getWarnings().contains(w)).toList();
         addWarnings(warnings);
-        cleanup = pass.load().guard(roots, PipelineChecks.outputDeletesSource(config));
+        boolean bounded = sourceCleanup.allAfter() == null || sourceCleanup.allAfter()
+                .effectiveUntilResumePoint(resume == null ? ResumeMode.NONE : resume.mode());
+        cleanup = pass.load().guard(roots, PipelineChecks.outputDeletesSource(config)).untilResumePoint(bounded);
     }
 
     /**

@@ -729,7 +729,7 @@ public class EditorController {
 
         // the destination options only mean something for the destination-based modes
         Runnable sync = () -> {
-            cleanup.sync(); // allAfter needs a resume mode
+            cleanup.sync(); // allAfter.untilResumePoint needs a resume mode
             boolean destination = destinationBased(document.resumeMode().orElse(null));
             destinationCheck.setDisable(!destination);
             destinationMatch.setDisable(!destination);

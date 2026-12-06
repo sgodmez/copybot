@@ -51,8 +51,20 @@ public class SourceCleanupConfigTest {
             assertEquals(30, config.sourceCleanup().copiedAfter().days());
             assertEquals(CleanupAge.COPY, config.sourceCleanup().copiedAfter().age());
             assertEquals(365, config.sourceCleanup().allAfter().days());
+            assertNull(config.sourceCleanup().allAfter().untilResumePoint());
         }
         assertNull(read("n.json", "{}").sourceCleanup());
+        PipelineConfig unticked = read("u.yaml", """
+                resume: { mode: state }
+                sourceCleanup:
+                  allAfter: { days: 365, untilResumePoint: false }
+                """);
+        assertEquals(Boolean.FALSE, unticked.sourceCleanup().allAfter().untilResumePoint());
+        PipelineConfig withoutResume = read("w.yaml", """
+                sourceCleanup:
+                  allAfter: { days: 365 }
+                """);
+        assertFalse(withoutResume.sourceCleanup().allAfter().effectiveUntilResumePoint(withoutResume.resumeMode()));
     }
 
     @Test
@@ -86,15 +98,58 @@ public class SourceCleanupConfigTest {
     }
 
     @Test
-    public void allAfterRefusedWithoutResume() {
-        for (String resume : List.of("", "\"resume\":{\"mode\":\"none\"},")) {
+    public void allAfterAcceptedWithoutResume() throws IOException {
+        for (String resume : List.of("", "\"resume\":{\"mode\":\"none\"},", "\"resume\":{\"mode\":\"state\"},")) {
             String json = "{" + resume + "\"sourceCleanup\":{\"allAfter\":{\"days\":10}}}";
+            assertEquals(Optional.empty(), PipelineChecks.sourceCleanupRefusal(parse(json)), json);
+            assertEquals(10, read("p.json", json).sourceCleanup().allAfter().days());
+        }
+    }
+
+    @Test
+    public void untilResumePointDefaultsTrueWithResume() {
+        for (String resume : List.of("{}", "{\"mode\":\"state\"}", "{\"mode\":\"destination\"}")) {
+            PipelineConfig config = parse("{\"resume\":" + resume + ",\"sourceCleanup\":{\"allAfter\":{\"days\":10}}}");
+            assertNull(config.sourceCleanup().allAfter().untilResumePoint());
+            assertTrue(config.sourceCleanup().allAfter().effectiveUntilResumePoint(config.resumeMode()), resume);
+        }
+        PipelineConfig unticked = parse("{\"resume\":{},\"sourceCleanup\":{\"allAfter\":{\"days\":10,"
+                + "\"untilResumePoint\":false}}}");
+        assertFalse(unticked.sourceCleanup().allAfter().effectiveUntilResumePoint(unticked.resumeMode()));
+        assertEquals(Optional.empty(), PipelineChecks.sourceCleanupRefusal(unticked));
+    }
+
+    @Test
+    public void untilResumePointDefaultsFalseWithoutResume() {
+        for (String resume : List.of("", "\"resume\":{\"mode\":\"none\"},")) {
+            PipelineConfig config = parse("{" + resume + "\"sourceCleanup\":{\"allAfter\":{\"days\":10}}}");
+            assertFalse(config.sourceCleanup().allAfter().effectiveUntilResumePoint(config.resumeMode()), resume);
+            PipelineConfig unticked = parse("{" + resume + "\"sourceCleanup\":{\"allAfter\":{\"days\":10,"
+                    + "\"untilResumePoint\":false}}}");
+            assertEquals(Optional.empty(), PipelineChecks.sourceCleanupRefusal(unticked), resume);
+        }
+    }
+
+    @Test
+    public void untilResumePointTrueRefusedWithoutResume() {
+        for (String resume : List.of("", "\"resume\":{\"mode\":\"none\"},")) {
+            String json = "{" + resume + "\"sourceCleanup\":{\"allAfter\":{\"days\":10,\"untilResumePoint\":true}}}";
             Optional<String> refusal = PipelineChecks.sourceCleanupRefusal(parse(json));
             assertTrue(refusal.isPresent(), json);
-            assertThrows(CopybotException.class, () -> read("p.json", json));
+            assertTrue(refusal.get().contains("untilResumePoint"), refusal.get());
+            CopybotException e = assertThrows(CopybotException.class, () -> read("p.json", json));
+            assertEquals(refusal.get(), e.getMessage());
         }
-        assertTrue(PipelineChecks.sourceCleanupRefusal(
-                parse("{\"resume\":{\"mode\":\"state\"},\"sourceCleanup\":{\"allAfter\":{\"days\":10}}}")).isEmpty());
+    }
+
+    @Test
+    public void untilResumePointMustBeABoolean() {
+        for (String value : List.of("\"no\"", "\"false\"", "0", "{}")) {
+            String json = "{\"resume\":{},\"sourceCleanup\":{\"allAfter\":{\"days\":10,\"untilResumePoint\":" + value
+                    + "}}}";
+            CopybotException e = assertThrows(CopybotException.class, () -> read("p.json", json), value);
+            assertTrue(e.getMessage().contains("untilResumePoint"), e.getMessage());
+        }
     }
 
     @Test

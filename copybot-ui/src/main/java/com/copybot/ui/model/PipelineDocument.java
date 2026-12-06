@@ -494,7 +494,11 @@ public final class PipelineDocument {
             } else {
                 block.addProperty("mode", "none");
             }
-            removeCleanup("allAfter"); // the engine refuses it without a copy cursor
+            // allAfter stays (without bound now); untilResumePoint goes: true is refused without a copy cursor
+            JsonObject allAfter = cleanupBlock("allAfter");
+            if (allAfter != null) {
+                allAfter.remove("untilResumePoint");
+            }
         } else {
             if (!RESUME_MODES.contains(mode)) {
                 throw new IllegalArgumentException(mode);
@@ -586,9 +590,51 @@ public final class PipelineDocument {
         return cleanupDays("allAfter");
     }
 
-    /** allAfter needs a copy cursor: the engine refuses it when the resume is off. */
-    public boolean allAfterAvailable() {
+    /**
+     * "allAfter.untilResumePoint" means something only with a copy cursor: without resume, allAfter has no bound and
+     * the engine refuses {@code true}.
+     */
+    public boolean untilResumePointAvailable() {
         return resumeMode().isPresent();
+    }
+
+    /**
+     * The effective "sourceCleanup.allAfter.untilResumePoint" (spec delete-source-by-age §6): with a resume, true
+     * unless it is {@code false}; without resume, false (no copy cursor to stop at).
+     */
+    public boolean allAfterUntilResumePoint() {
+        if (!untilResumePointAvailable()) {
+            return false;
+        }
+        JsonObject block = cleanupBlock("allAfter");
+        JsonElement value = block == null ? null : block.get("untilResumePoint");
+        return !(value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isBoolean()
+                && !value.getAsBoolean());
+    }
+
+    /**
+     * Ticks or unticks "only up to the resume point": {@code false} is written, {@code true} (the default with a
+     * resume) removes the member.
+     *
+     * @throws IllegalStateException allAfter off (nothing to bound), or true without resume (refused by the engine)
+     */
+    public void setAllAfterUntilResumePoint(boolean untilResumePoint) {
+        JsonObject block = cleanupBlock("allAfter");
+        if (block == null) {
+            throw new IllegalStateException("allAfter off");
+        }
+        if (untilResumePoint && !untilResumePointAvailable()) {
+            throw new IllegalStateException("no resume");
+        }
+        if (untilResumePoint == allAfterUntilResumePoint()) {
+            return; // without resume, false is already the effective value: never written
+        }
+        if (untilResumePoint) {
+            block.remove("untilResumePoint"); // the default
+        } else {
+            block.addProperty("untilResumePoint", false);
+        }
+        modified = true;
     }
 
     /**
@@ -627,10 +673,10 @@ public final class PipelineDocument {
     }
 
     /**
-     * Turns "allAfter" on or off.
+     * Turns "allAfter" on or off, with or without resume (without, it has no bound); its "untilResumePoint" stays
+     * when the days change and goes with it.
      *
-     * @param days 0 or less: off
-     * @throws IllegalStateException on without resume (writing it would make the pipeline refused)
+     * @param days 0: off
      */
     public void setAllAfter(int days) {
         if (days < 0) {
@@ -639,9 +685,6 @@ public final class PipelineDocument {
         if (days == 0) {
             removeCleanup("allAfter");
             return;
-        }
-        if (!allAfterAvailable()) {
-            throw new IllegalStateException("no resume");
         }
         if (days == allAfterDays()) {
             return;
