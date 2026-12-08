@@ -1,0 +1,14 @@
+{
+  "module": "com.copybot.plugin.remote",
+  "code": "remote",
+  "description": {
+    "en": "Reads files from and writes files to remote servers: SFTP, FTP or FTPS, and S3 buckets (AWS, MinIO...).",
+    "fr": "Lit et \u00e9crit des fichiers sur des serveurs distants : SFTP, FTP ou FTPS, et compartiments S3 (AWS, MinIO...).",
+    "it": "Legge e scrive file su server remoti: SFTP, FTP o FTPS, e bucket S3 (AWS, MinIO...)."
+  },
+  "changes": {
+    "en": "Deferred source deletion (source cleanup after N days): with the option, the source is kept and noted instead of deleted at once.",
+    "fr": "Suppression diff\u00e9r\u00e9e de la source (m\u00e9nage apr\u00e8s N jours) : avec l\u2019option, la source est gard\u00e9e et not\u00e9e au lieu d\u2019\u00eatre supprim\u00e9e tout de suite.",
+    "it": "Eliminazione differita della sorgente (pulizia dopo N giorni): con l\u2019opzione, la sorgente viene conservata e annotata invece di essere eliminata subito."
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "module": "com.copybot.plugin.mtp",
+  "code": "mtp",
+  "description": {
+    "en": "Reads a phone or a camera plugged in over USB (MTP), to back up its photos and videos. Windows only.",
+    "fr": "Lit un t\u00e9l\u00e9phone ou un appareil photo branch\u00e9 en USB (MTP), pour sauvegarder ses photos et vid\u00e9os. Windows uniquement.",
+    "it": "Legge un telefono o una fotocamera collegati via USB (MTP), per salvarne foto e video. Solo Windows."
+  },
+  "changes": {
+    "en": "First version.",
+    "fr": "Premi\u00e8re version.",
+    "it": "Prima versione."
+  }
+}
